@@ -64,6 +64,7 @@ on:
           - indicf5
           - indic_parler
           - qwen3_tts
+          - omnivoice
           - piper
           - edge
       llm_mode:
@@ -96,6 +97,16 @@ on:
         required: false
         default: false
         type: boolean
+      omnivoice_device:
+        description: 'OmniVoice compute device (auto = GPU if available)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - cuda
+          - mps
+          - cpu
       storyboard_file:
         description: 'Optional Pre-Curated Storyboard JSON path'
         required: false
@@ -171,6 +182,9 @@ jobs:
           fi
           if [ "${{ github.event.inputs.no_xfade }}" = "true" ]; then
             EXTRA_FLAGS="$EXTRA_FLAGS --no-xfade"
+          fi
+          if [ "${{ github.event.inputs.omnivoice_device }}" != "auto" ] && [ -n "${{ github.event.inputs.omnivoice_device }}" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --omnivoice-device ${{ github.event.inputs.omnivoice_device }}"
           fi
           PYTHONPATH=. python3 -m engine.pipeline \
             --topic "${{ github.event.inputs.topic }}" \

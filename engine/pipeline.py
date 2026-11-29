@@ -354,6 +354,7 @@ def main():
     parser.add_argument("--bgm-bank-dir", default=None, help="Directory holding 4-mood CC0 BGM folders")
     parser.add_argument("--script-only", action="store_true", help="Stop after Research+Structure+Script and export voiceover_script.txt")
     parser.add_argument("--voice-audio", default=None, help="External human/AI narration .mp3/.wav to auto-cut, gap-pad & sync")
+    parser.add_argument("--omnivoice-device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="OmniVoice compute device override")
     parser.add_argument("--no-xfade", action="store_true", help="Use fast stream-copy concat instead of smooth xfade transitions")
     parser.add_argument("--preview-only", action="store_true", help="Render fast 3-beat Hook preview before full 25m render")
     parser.add_argument("--no-ai-video", action="store_true", help="Skip LTX-Video I2V hook generation")
@@ -385,6 +386,7 @@ def main():
         thumbnail_path=args.thumbnail,
         output_path=args.output,
         work_dir=args.work_dir,
+        omnivoice_device=args.omnivoice_device,
     )
 
     pipeline = DocumentaryPipeline(config)

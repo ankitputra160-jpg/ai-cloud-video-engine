@@ -8,3 +8,9 @@ ddgs>=6.0.0
 indic-nlp-library>=0.92
 trafilatura>=1.12.0
 pytest>=8.0.0
+
+# OmniVoice Studio feature set (v5.0)
+omnivoice>=1.0.0
+whisperx>=3.3.0
+demucs>=4.0.1
+soundfile>=0.12.1

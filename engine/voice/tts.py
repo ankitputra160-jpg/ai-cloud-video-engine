@@ -85,12 +85,81 @@ class VoiceEngine:
         self._ref_texts: Dict[str, str] = {}
         self._cloned_elevenlabs_voice_id: Optional[str] = None
         self._cloned_cartesia_voice_id: Optional[str] = None
+        self._omnivoice_model = None
+        self._omnivoice_checked = False
 
     def _has_cuda_gpu(self) -> bool:
         try:
             import torch
             return bool(torch.cuda.is_available())
         except Exception:
+            return False
+
+    def _load_omnivoice(self) -> bool:
+        """Lazy-load k2-fsa OmniVoice (multilingual zero-shot TTS, 646 langs)."""
+        if self._omnivoice_checked:
+            return self._omnivoice_model is not None
+        self._omnivoice_checked = True
+        try:
+            import torch
+            from omnivoice import OmniVoice
+            dev_pref = getattr(self.config, "omnivoice_device", "auto")
+            if dev_pref == "auto":
+                if torch.cuda.is_available():
+                    device = "cuda:0"
+                elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+                    device = "mps"
+                else:
+                    device = "cpu"
+            else:
+                device = dev_pref
+            dtype_pref = getattr(self.config, "omnivoice_dtype", "auto")
+            if dtype_pref == "auto":
+                dtype = torch.float16 if device.startswith("cuda") else torch.float32
+            else:
+                dtype = torch.float16 if dtype_pref == "float16" else torch.float32
+            logger.info(f"Loading OmniVoice model on {device} ({dtype})...")
+            self._omnivoice_model = OmniVoice.from_pretrained(
+                "k2-fsa/OmniVoice", device_map=device, dtype=dtype
+            )
+            logger.info("OmniVoice model loaded ✅")
+            return True
+        except Exception as e:
+            logger.warning(f"OmniVoice unavailable: {e}")
+            return False
+
+    def _unload_omnivoice(self) -> None:
+        self._omnivoice_model = None
+        self._omnivoice_checked = False
+        self._clear_gpu_cache()
+
+    def _synthesize_omnivoice_clip(
+        self, text: str, ref_audio_path: Optional[str], out_wav: str, seed: int = 2026
+    ) -> bool:
+        """Zero-shot voice cloning via k2-fsa OmniVoice (646 languages, non-autoregressive diffusion)."""
+        if not self._load_omnivoice():
+            return False
+        try:
+            import soundfile as sf
+            import torch
+            torch.manual_seed(seed)
+            lang_map = {"hi": "hi", "en": "en"}
+            lang = lang_map.get(self.config.language, self.config.language)
+            gen_kwargs: Dict[str, Any] = {
+                "text": text,
+                "language": lang,
+            }
+            if ref_audio_path and os.path.exists(ref_audio_path):
+                gen_kwargs["prompt_audio"] = ref_audio_path
+                # Auto-transcribe reference clip with WhisperX for best conditioning
+                ref_txt = self._auto_transcribe_whisperx(ref_audio_path)
+                if ref_txt:
+                    gen_kwargs["prompt_text"] = ref_txt
+            audio = self._omnivoice_model.generate(**gen_kwargs)
+            sf.write(out_wav, audio, samplerate=24000)
+            return os.path.exists(out_wav) and os.path.getsize(out_wav) > 1000
+        except Exception as e:
+            logger.warning(f"OmniVoice synthesis failed: {e}")
             return False
 
     def _prepare_custom_ref_clip(self, src_path: str, dest_wav: str, max_sec: float = 9.5) -> bool:
@@ -142,6 +211,27 @@ class VoiceEngine:
         except Exception as e:
             logger.debug(f"Optional ASR auto-transcript skipped: {e}")
             return None
+
+    def _auto_transcribe_whisperx(self, wav_path: str) -> Optional[str]:
+        """High-quality reference audio transcription using WhisperX (word-level timestamps)."""
+        try:
+            import whisperx
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            compute_type = "float16" if device == "cuda" else "int8"
+            lang = self.config.language if self.config.language in ("hi", "en") else "en"
+            model = whisperx.load_model("base", device, compute_type=compute_type, language=lang)
+            audio = whisperx.load_audio(wav_path)
+            result = model.transcribe(audio, batch_size=4)
+            del model
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            segments = result.get("segments", [])
+            text = " ".join(s.get("text", "").strip() for s in segments).strip()
+            return normalize_devanagari(text) if text else None
+        except Exception as e:
+            logger.debug(f"WhisperX transcription skipped: {e}")
+            return self._auto_transcribe_ref_clip(wav_path)
 
     def _resolve_ref_transcript(self, src_path: str, prepared_wav: str, mood: str, cache_txt_path: str) -> str:
         """Resolve exact spoken words matching `prepared_wav` via config, sidecar .txt, ASR, or default."""
@@ -870,7 +960,7 @@ class VoiceEngine:
                 r_path = ref_file if (ref_file and os.path.exists(ref_file)) else self._ref_bank.get("neutral", "")
 
                 # Valid Multi-Provider Waterfall (preferred engine first, Edge-TTS hi-IN-MadhurNeural backup before Piper)
-                default_chain = ["fish", "sarvam", "cartesia", "elevenlabs", "indicf5", "qwen3_tts", "indic_parler", "edge", "piper"]
+                default_chain = ["fish", "sarvam", "cartesia", "elevenlabs", "omnivoice", "indicf5", "qwen3_tts", "indic_parler", "edge", "piper"]
                 order = [engine_pref] + [p for p in default_chain if p != engine_pref] if engine_pref in default_chain else default_chain
 
                 for provider in order:
@@ -885,6 +975,9 @@ class VoiceEngine:
                             return True
                     elif provider == "elevenlabs" and getattr(self.config, "elevenlabs_api_key", None):
                         if self._generate_elevenlabs_speech(seg_text, seg_wav):
+                            return True
+                    elif provider == "omnivoice" and (has_gpu or not has_gpu):
+                        if self._synthesize_omnivoice_clip(seg_text, r_path, seg_wav, seed=2026):
                             return True
                     elif provider == "indicf5" and has_gpu and self._ref_bank:
                         if self._synthesize_indicf5_clip(seg_text, r_path, ref_transcript, seg_wav, seed=2026):

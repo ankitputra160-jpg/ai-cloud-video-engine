@@ -35,6 +35,7 @@ SUPPORTED_VOICE_ENGINES: Tuple[str, ...] = (
     "indicf5",
     "indic_parler",
     "qwen3_tts",
+    "omnivoice",
     "piper",
     "edge",
 )
@@ -130,6 +131,8 @@ class PipelineConfig:
     cartesia_api_key: Optional[str] = field(default=None)
     cartesia_voice_id: Optional[str] = field(default=None)
     elevenlabs_api_key: Optional[str] = field(default=None)
+    omnivoice_device: str = "auto"  # "auto", "cuda", "mps", "cpu"
+    omnivoice_dtype: str = "auto"   # "auto" → float16 on GPU, float32 on CPU
 
     # Network & Retry limits
     http_timeout: int = 15

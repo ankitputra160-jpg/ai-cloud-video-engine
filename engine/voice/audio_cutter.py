@@ -66,6 +66,48 @@ def detect_silence_gaps(
     return gaps
 
 
+def isolate_vocals_demucs(audio_path: str, out_wav: str, work_dir: str) -> str:
+    """Use Demucs HTDemucs to separate vocals from background music/noise.
+    Returns `out_wav` path on success, or original `audio_path` if Demucs unavailable.
+    """
+    try:
+        import torch
+        from demucs.apply import apply_model
+        from demucs.pretrained import get_model
+        import torchaudio
+
+        logger.info("🎙️ Demucs: isolating vocals from external narration audio...")
+        model = get_model("htdemucs")
+        model.eval()
+        if torch.cuda.is_available():
+            model.cuda()
+
+        wav, sr = torchaudio.load(audio_path)
+        if wav.shape[0] == 1:
+            wav = wav.repeat(2, 1)  # mono → stereo for Demucs
+        wav = wav.unsqueeze(0)  # [1, C, T]
+        if torch.cuda.is_available():
+            wav = wav.cuda()
+
+        with torch.no_grad():
+            sources = apply_model(model, wav, device="cuda" if torch.cuda.is_available() else "cpu", progress=False)
+
+        # sources shape: [1, 4, C, T] — stems: drums, bass, other, vocals
+        vocals_idx = model.sources.index("vocals")
+        vocals = sources[0, vocals_idx].cpu()  # [C, T]
+        vocals_mono = vocals.mean(dim=0, keepdim=True)  # → mono
+
+        torchaudio.save(out_wav, vocals_mono, sr)
+        logger.info(f"✅ Demucs vocal isolation done → {out_wav}")
+        del model, wav, sources
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return out_wav
+    except Exception as e:
+        logger.warning(f"Demucs vocal isolation skipped (not installed or failed): {e}")
+        return audio_path
+
+
 def snap_cut_to_silence(
     target_t: float,
     gaps: List[Tuple[float, float, float]],
@@ -128,7 +170,11 @@ class ExternalAudioProcessor:
         if not external_audio_path or not os.path.exists(external_audio_path):
             raise FileNotFoundError(f"External voice audio not found: {external_audio_path}")
 
-        total_dur = probe_media_duration(external_audio_path, fallback=0.0)
+        # Step 0: Demucs vocal isolation (remove music/noise from narration)
+        demucs_wav = os.path.join(self.voice_dir, "demucs_vocals.wav")
+        audio_path = isolate_vocals_demucs(external_audio_path, demucs_wav, self.voice_dir)
+
+        total_dur = probe_media_duration(audio_path, fallback=0.0)
         if total_dur <= 0.4:
             raise ValueError(f"External voice audio is empty or unreadable: {external_audio_path}")
 
@@ -153,8 +199,8 @@ class ExternalAudioProcessor:
                         for i, w in enumerate(scene.speak_words)
                     ]
 
-        gaps = detect_silence_gaps(external_audio_path)
-        cut_points = self._compute_scene_cut_points(external_audio_path, manifest.scenes, total_dur, gaps)
+        gaps = detect_silence_gaps(audio_path)
+        cut_points = self._compute_scene_cut_points(audio_path, manifest.scenes, total_dur, gaps)
 
         for idx, scene in enumerate(manifest.scenes):
             c_start = cut_points[idx]
@@ -168,7 +214,7 @@ class ExternalAudioProcessor:
             cmd = [
                 "ffmpeg", "-y", "-loglevel", "error",
                 "-ss", f"{c_start:.3f}", "-t", f"{raw_clip_dur:.3f}",
-                "-i", external_audio_path,
+                "-i", audio_path,
                 "-af", f"afade=t=in:st=0:d=0.015,afade=t=out:st={fade_out_st:.3f}:d=0.015",
                 "-ar", str(STANDARD_OUTPUT_SR), "-ac", "2", "-c:a", "pcm_s16le",
                 slice_wav,

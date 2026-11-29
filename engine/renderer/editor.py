@@ -47,6 +47,22 @@ class VideoEditor:
             return None
 
         prof = self.config.profile
+        if self.config.burn_subtitles and self.config.subtitle_style == "glow_karaoke":
+            if SubtitleGenerator.render_glow_subtitled_scene(
+                scene=scene,
+                video_path=scene.video_asset_path,
+                audio_path=scene.voice_asset_path,
+                output_path=scene_mp4,
+                width=prof.width,
+                height=prof.height,
+                fps=prof.fps,
+                language=self.config.language,
+                crf=prof.crf,
+                encoder=self.encoder,
+            ):
+                if os.path.exists(scene_mp4):
+                    return scene_mp4
+
         ass_path: Optional[str] = None
         if self.config.burn_subtitles and self.config.subtitle_style != "srt_classic":
             ass_path = os.path.join(self.sub_dir, f"{scene.scene_id}.ass")
@@ -117,7 +133,10 @@ class VideoEditor:
                 except OSError:
                     pass
         else:
-            if not self._concat_scenes_copy(assembled_scenes, final_output, faststart=True):
+            use_xfade = bool(getattr(self.config, "enable_xfade", True)) and 2 <= len(assembled_scenes) <= 24
+            if use_xfade and self._concat_scenes_xfade(assembled_scenes, manifest.scenes, final_output, faststart=True):
+                pass
+            elif not self._concat_scenes_copy(assembled_scenes, final_output, faststart=True):
                 return None
 
         if os.path.exists(final_output) and os.path.getsize(final_output) > 10000:
@@ -169,6 +188,66 @@ class VideoEditor:
             # Automatic fallback to CPU libx264 if NVENC rejected a specific filter frame
             self.encoder = "libx264"
             return self._render_scene_pass(video_path, audio_path, output_path, duration, ass_path)
+        return ok
+
+    def _concat_scenes_xfade(
+        self,
+        scene_files: List[str],
+        scenes: List[SceneDefinition],
+        output_path: str,
+        faststart: bool = True,
+        td: float = 0.28,
+    ) -> bool:
+        """Zero-drift smooth visual xfade transitions using outgoing tpad frame clone (`sum(dur)` preserved)."""
+        if len(scene_files) < 2 or len(scene_files) != len(scenes):
+            return False
+        if any(float(getattr(s, "duration", 0.0)) < 1.2 for s in scenes):
+            return False
+
+        xfade_map = {
+            "fade": "fade",
+            "dissolve": "dissolve",
+            "crossfade": "fade",
+            "wipeleft": "wipeleft",
+            "slideup": "slideup",
+            "smoothleft": "smoothleft",
+        }
+
+        cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+        for sf in scene_files:
+            cmd.extend(["-i", sf])
+
+        fc_parts: List[str] = []
+        n = len(scene_files)
+        for i in range(n):
+            if i < n - 1:
+                fc_parts.append(f"[{i}:v]tpad=stop_mode=clone:stop_duration={td:.2f},setpts=PTS-STARTPTS[vp{i}]")
+            else:
+                fc_parts.append(f"[{i}:v]setpts=PTS-STARTPTS[vp{i}]")
+
+        offset = float(scenes[0].duration)
+        prev_v = "vp0"
+        for i in range(1, n):
+            tr_name = xfade_map.get(str(getattr(scenes[i - 1], "transition", "dissolve")).lower(), "dissolve")
+            out_lbl = "vout" if i == n - 1 else f"vx{i}"
+            fc_parts.append(f"[{prev_v}][vp{i}]xfade=transition={tr_name}:duration={td:.2f}:offset={offset:.3f}[{out_lbl}]")
+            prev_v = out_lbl
+            offset += float(scenes[i].duration)
+
+        a_inputs = "".join(f"[{i}:a]" for i in range(n))
+        fc_parts.append(f"{a_inputs}concat=n={n}:v=0:a=1[aout]")
+
+        cmd.extend(["-filter_complex", ";".join(fc_parts), "-map", "[vout]", "-map", "[aout]"])
+        cmd.extend(self._video_codec_args(self.config.profile.crf))
+        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2"])
+        if faststart:
+            cmd.extend(["-movflags", "+faststart"])
+        cmd.append(output_path)
+
+        ok = safe_run_ffmpeg(cmd, f"Zero-drift xfade transitions ({n} scenes)", timeout=420)
+        if not ok and self.encoder == "h264_nvenc":
+            self.encoder = "libx264"
+            return self._concat_scenes_xfade(scene_files, scenes, output_path, faststart=faststart, td=td)
         return ok
 
     def _concat_scenes_copy(self, scene_files: List[str], output_path: str, faststart: bool = False) -> bool:

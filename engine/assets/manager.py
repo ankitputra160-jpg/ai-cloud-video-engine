@@ -137,10 +137,13 @@ class VisualAssetManager:
                         scene.asset_source = "curated_archival_media"
                         continue
 
-                # 2. Playwright / libass 2D Investigative & Live Animated Cards
-                if vtype in ("news_card", "quote_card", "map_card", "stat_card", "phone_call_card", "waveform_card"):
+                # 2. Python-to-Video / Playwright / libass 2D Investigative & Live Animated Cards
+                if vtype in (
+                    "news_card", "tweet_card", "logo_card", "counter_card",
+                    "quote_card", "map_card", "stat_card", "phone_call_card", "waveform_card",
+                ):
                     portrait_file = None
-                    if vtype == "quote_card":
+                    if vtype in ("quote_card", "tweet_card"):
                         speaker_q = str(beat.get("quote_speaker") or getattr(scene, "quote_speaker", "") or scene.title)
                         portrait_tmp = beat_raw + ".portrait.jpg"
                         portrait_file = self.wikimedia.fetch_portrait_image(speaker_q, portrait_tmp)
@@ -148,11 +151,15 @@ class VisualAssetManager:
                         beat_raw,
                         card_type=vtype,
                         headline=str(beat.get("headline") or scene.title),
-                        source=str(beat.get("source") or "Archival Record"),
+                        source=str(beat.get("quote_speaker") or beat.get("source") or "Archival Record"),
                         date_badge=str(beat.get("date_badge") or scene.on_screen_date),
                         duration=b_dur,
                         camera=beat.get("camera", scene.camera),
                         portrait_path=portrait_file,
+                        highlight_phrase=str(beat.get("highlight_phrase") or getattr(scene, "highlight_phrase", "")),
+                        quote_handle=str(beat.get("quote_handle") or getattr(scene, "quote_handle", "")),
+                        stat_value=str(beat.get("stat_value") or getattr(scene, "stat_value", "")),
+                        entities=list(beat.get("entities") or getattr(scene, "entities_spoken", []) or []),
                     )
                     if portrait_file:
                         self._safe_remove(portrait_file)

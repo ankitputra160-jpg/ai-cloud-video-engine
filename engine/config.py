@@ -21,6 +21,7 @@ SUPPORTED_STYLES: Tuple[str, ...] = (
 
 SUPPORTED_SUBTITLE_STYLES: Tuple[str, ...] = (
     "ass_karaoke",
+    "glow_karaoke",
     "pill_box",
     "srt_classic",
 )
@@ -100,8 +101,11 @@ class PipelineConfig:
     voice_engine: str = "auto"
     storyboard_file: Optional[str] = None
 
-    # v3.0 Modular & Cloud GPU parameters (all optional with clean defaults)
+    # v3.0 / v4.0 Modular, Human-Voice & Python-to-Video Studio parameters
     llm_mode: str = "auto"
+    script_only: bool = False
+    external_voice_audio: Optional[str] = None
+    enable_xfade: bool = True
     voice_bank_dir: Optional[str] = None
     voice_ref_file: Optional[str] = None
     voice_ref_text: Optional[str] = None

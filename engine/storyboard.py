@@ -50,6 +50,12 @@ class SceneDefinition:
     news_headline: str = ""
     news_source: str = ""
     quote_speaker: str = ""
+    quote_handle: str = ""
+    highlight_phrase: str = ""
+    stat_value: str = ""
+    entities_spoken: List[str] = field(default_factory=list)
+    speech_end_sec: Optional[float] = None
+    pause_after_sec: float = 0.0
     visual_beats: List[Dict[str, Any]] = field(default_factory=list)
 
     # Asset & Word-Timing tracking populated during Audio-First & Visual stages
@@ -121,29 +127,123 @@ class StoryboardEngine:
         "epic": "deep_sub_hit",
     }
 
-    # Strict 45 : 25 : 25 : 5 cadence pattern across every 20 beats
+    # Strict 45 : 25 : 25 : 5 cadence pattern across every 20 beats + Tweet/Logo/Counter studio cards
     HYBRID_BEAT_CYCLE = (
         "hero_ltx_i2v",   # 1 (5% hero)
         "real_photo",     # 2
         "news_card",      # 3
-        "ai_image",       # 4
+        "logo_card",      # 4 (brand/entity recognition)
         "real_photo",     # 5
-        "map_card",       # 6
+        "tweet_card",     # 6 (authentic X/social proof card)
         "real_photo",     # 7
         "ai_image",       # 8
-        "stat_card",      # 9
+        "counter_card",   # 9 (big stat counter)
         "real_photo",     # 10
         "real_photo",     # 11
         "ai_image",       # 12
         "news_card",      # 13
         "real_photo",     # 14
-        "ai_image",       # 15
+        "map_card",       # 15
         "real_photo",     # 16
         "quote_card",     # 17
         "real_photo",     # 18
         "ai_image",       # 19
         "real_photo",     # 20
     )
+
+    @staticmethod
+    def compute_scene_count(target_duration: int) -> int:
+        if target_duration <= 15:
+            return 2
+        if target_duration <= 35:
+            return 3
+        if target_duration <= 90:
+            return max(4, round(target_duration / 15))
+        return min(120, max(6, round(target_duration / 13)))
+
+    @classmethod
+    def plan_structure(cls, dossier: Any, target_duration: int, num_scenes: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Structure-First Beat Planner (runs BEFORE ScriptWriter so voiceover introduces exact visuals/tweets/dates)."""
+        n = num_scenes or cls.compute_scene_count(target_duration)
+        base_sec = target_duration / max(1, n)
+        facts = getattr(dossier, "key_facts", None) or [getattr(dossier, "summary", "")]
+        news_items = getattr(dossier, "news_items", None) or []
+        quotes = getattr(dossier, "verified_quotes", None) or []
+        timeline = getattr(dossier, "timeline", None) or []
+        entities = getattr(dossier, "entities", None) or [getattr(dossier, "english_title", "") or getattr(dossier, "topic", "")]
+
+        plan: List[Dict[str, Any]] = []
+        for idx in range(n):
+            fact = str(facts[idx % len(facts)] if facts else "")
+            entity = str(entities[idx % len(entities)] if entities else "")
+            date_tag = str(timeline[idx % len(timeline)].get("year", "") if (timeline and idx % 2 == 1) else "")
+            stat_match = re.search(r"(₹\s*[\d,.]+\s*(?:Cr|Lakh|करोड़|लाख)?|\$[\d,.]+\s*[BMK]?|\d+(?:\.\d+)?%|\d{4})", fact, re.IGNORECASE)
+            stat_val = stat_match.group(0).strip() if stat_match else ""
+
+            visual_type = "real_photo"
+            headline = ""
+            source = ""
+            speaker = ""
+            handle = ""
+            highlight_phrase = ""
+            pause_after = 0.0
+
+            if idx == 0 or idx % 12 == 0:
+                visual_type = "hero_ltx_i2v"
+            elif quotes and (idx % 5 == 2 or (n >= 4 and idx == 2)):
+                visual_type = "tweet_card"
+                q = quotes[idx % len(quotes)]
+                speaker = str(q.get("speaker") or entity or "Verified Source")
+                clean_sp = re.sub(r"[^a-zA-Z0-9]", "", speaker.lower())[:16] or "official"
+                handle = f"@{clean_sp}"
+                headline = str(q.get("quote") or fact)
+                highlight_phrase = " ".join(headline.split()[:6])
+                source = "X (Twitter)"
+                pause_after = 1.2 if base_sec >= 8.0 else 0.0
+            elif news_items and idx % 4 == 1:
+                visual_type = "news_card"
+                ni = news_items[idx % len(news_items)]
+                headline = str(ni.get("headline") or fact)
+                source = str(ni.get("source") or "Press Record")
+                date_tag = str(ni.get("date") or date_tag)
+                highlight_phrase = " ".join(headline.split()[:6])
+                pause_after = 1.1 if base_sec >= 8.0 else 0.0
+            elif stat_val and idx % 6 == 4:
+                visual_type = "counter_card"
+                headline = fact
+                highlight_phrase = stat_val
+            elif entity and idx % 6 == 3:
+                visual_type = "logo_card"
+                headline = fact
+
+            # Enforce human-readable hold duration (>= 5.5s) on evidence cards when overall pacing permits
+            target_s = base_sec
+            if visual_type in ("tweet_card", "news_card", "quote_card") and target_duration >= 25:
+                target_s = max(base_sec, 5.5)
+
+            plan.append({
+                "index": idx,
+                "visual_type": visual_type,
+                "target_seconds": round(target_s, 3),
+                "date_badge": date_tag,
+                "entity": entity,
+                "headline": headline,
+                "source": source,
+                "quote_speaker": speaker,
+                "quote_handle": handle,
+                "highlight_phrase": highlight_phrase or (" ".join(fact.split()[:5]) if fact else ""),
+                "stat_value": stat_val,
+                "pause_after_sec": pause_after,
+                "is_archive_quote": visual_type in ("tweet_card", "quote_card"),
+            })
+
+        # Normalize planned durations smoothly to match target_duration
+        sum_s = sum(p["target_seconds"] for p in plan) or target_duration
+        if abs(sum_s - target_duration) > 0.5:
+            ratio = target_duration / sum_s
+            for p in plan:
+                p["target_seconds"] = round(max(2.5, p["target_seconds"] * ratio), 3)
+        return plan
 
     def generate_storyboard(self, script: DocumentaryScript) -> StoryboardManifest:
         """Transform narrative chapters into executable multi-beat documentary scenes."""
@@ -164,11 +264,22 @@ class StoryboardEngine:
             transition = self.TRANSITIONS[idx % len(self.TRANSITIONS)]
             sfx = self._sfx_for_visual(chapter.visual_type, chapter.mood, is_hook=(idx == 0))
 
-            # Build 2-4 sub-beats of ~3.5-5.0s inside each audio chapter for Dhruv Rathee pacing
-            n_sub = max(1, min(4, int(round(max(3.5, chapter.target_seconds) / 4.2))))
-            sub_dur = round(chapter.target_seconds / n_sub, 3)
+            # Dhruv Rathee readability hold: evidence proof cards need >= 5.5s to establish, highlight, and zoom!
+            is_evidence_card = chapter.visual_type in ("tweet_card", "news_card", "quote_card", "counter_card", "logo_card")
+            if is_evidence_card and chapter.target_seconds <= 8.5:
+                n_sub = 1
+            elif is_evidence_card:
+                n_sub = 2
+            else:
+                n_sub = max(1, min(4, int(round(max(3.5, chapter.target_seconds) / 4.2))))
+
             sub_beats: List[Dict[str, Any]] = []
             for b in range(n_sub):
+                if is_evidence_card and n_sub == 2:
+                    sub_dur = round(max(5.5, chapter.target_seconds * 0.62) if b == 0 else max(2.2, chapter.target_seconds * 0.38), 3)
+                else:
+                    sub_dur = round(chapter.target_seconds / n_sub, 3)
+
                 cycle_type = self.HYBRID_BEAT_CYCLE[beat_counter % len(self.HYBRID_BEAT_CYCLE)]
                 if idx == 0 and b == 0:
                     cycle_type = "hero_ltx_i2v"
@@ -187,6 +298,10 @@ class StoryboardEngine:
                     "headline": chapter.news_headline or chapter.title,
                     "source": chapter.news_source or "Archival Desk",
                     "quote_speaker": chapter.quote_speaker,
+                    "quote_handle": getattr(chapter, "quote_handle", ""),
+                    "highlight_phrase": getattr(chapter, "highlight_phrase", ""),
+                    "stat_value": getattr(chapter, "stat_value", ""),
+                    "entities": list(getattr(chapter, "entities_spoken", [])),
                     "date_badge": chapter.on_screen_date,
                     "asset_path": None,
                 })
@@ -219,6 +334,11 @@ class StoryboardEngine:
                 news_headline=chapter.news_headline,
                 news_source=chapter.news_source,
                 quote_speaker=chapter.quote_speaker,
+                quote_handle=getattr(chapter, "quote_handle", ""),
+                highlight_phrase=getattr(chapter, "highlight_phrase", ""),
+                stat_value=getattr(chapter, "stat_value", ""),
+                entities_spoken=list(getattr(chapter, "entities_spoken", [])),
+                pause_after_sec=float(getattr(chapter, "pause_after_sec", 0.0)),
                 visual_beats=sub_beats,
             ))
 
@@ -236,9 +356,9 @@ class StoryboardEngine:
             return "deep_sub_hit"
         if visual_type == "news_card":
             return "paper_rustle"
-        if visual_type in ("stat_card", "map_card"):
+        if visual_type in ("stat_card", "map_card", "counter_card", "logo_card"):
             return "subtle_pop"
-        if visual_type == "quote_card":
+        if visual_type in ("quote_card", "tweet_card"):
             return "camera_click"
         return cls.SFX_POOL.get(mood, "soft_whoosh")
 

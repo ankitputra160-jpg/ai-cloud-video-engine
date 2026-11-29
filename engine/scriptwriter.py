@@ -60,6 +60,11 @@ class ScriptChapter:
     news_headline: str = ""
     news_source: str = ""
     quote_speaker: str = ""
+    quote_handle: str = ""
+    highlight_phrase: str = ""
+    stat_value: str = ""
+    entities_spoken: List[str] = field(default_factory=list)
+    pause_after_sec: float = 0.0
 
 
 @dataclass
@@ -136,6 +141,22 @@ class DocumentaryScript:
             ])
         return "\n".join(lines)
 
+    def to_voiceover_script_txt(self) -> str:
+        """Export clean copy-pasteable voiceover script with pause/evidence notes for external TTS tools."""
+        out: List[str] = [
+            f"# VOICEOVER SCRIPT: {self.title}",
+            f"# Language: {self.language} | Scenes: {len(self.chapters)} | Target: {self.target_duration}s",
+            "# Tip: Paste the lines below into your chosen AI Voice tool. Engine will auto-cut & insert visual gaps at [VISUAL GAP] points.",
+            "",
+        ]
+        for ch in self.chapters:
+            out.append(f"--- [Scene {ch.chapter_index}: {ch.title} | Visual={ch.visual_type}] ---")
+            out.append(ch.narration)
+            if ch.pause_after_sec >= 0.4:
+                out.append(f"[VISUAL GAP: {ch.pause_after_sec:.1f}s silent hold on {ch.visual_type}]")
+            out.append("")
+        return "\n".join(out)
+
 
 class ScriptWriter:
     LAYOUTS = ("hero", "split", "hero_r", "timeline", "quote", "board")
@@ -164,9 +185,16 @@ class ScriptWriter:
             hf_token=hf_token,
         )
 
-    def generate_script(self, dossier: ResearchDossier, target_duration: int) -> DocumentaryScript:
-        """Compose a grounded multi-beat script scaled cleanly from 10s up to 25 minutes (1500s)."""
-        if target_duration <= 15:
+    def generate_script(
+        self,
+        dossier: ResearchDossier,
+        target_duration: int,
+        planned_structure: Optional[List[Dict[str, Any]]] = None,
+    ) -> DocumentaryScript:
+        """Compose a Structure-First, visually-anchored script from 10s up to 25 minutes (1500s)."""
+        if planned_structure:
+            num_scenes = len(planned_structure)
+        elif target_duration <= 15:
             num_scenes = 2
         elif target_duration <= 35:
             num_scenes = 3
@@ -176,11 +204,13 @@ class ScriptWriter:
             # Up to 25 min (1500s): 12-14s audio thought-blocks -> up to 120 scenes (300+ sub-cuts)
             num_scenes = min(120, max(6, round(target_duration / 13)))
 
-        seconds_per_scene = target_duration / num_scenes
+        seconds_per_scene = target_duration / max(1, num_scenes)
 
         if self.llm.is_llm_available():
             try:
-                llm_script = self._generate_batched_llm_script(dossier, target_duration, num_scenes, seconds_per_scene)
+                llm_script = self._generate_batched_llm_script(
+                    dossier, target_duration, num_scenes, seconds_per_scene, planned_structure=planned_structure
+                )
                 if llm_script:
                     return llm_script
             finally:
@@ -188,8 +218,35 @@ class ScriptWriter:
                 self.llm.unload()
 
         if self.language == "hi":
-            return self._generate_hindi_script(dossier, target_duration, num_scenes, seconds_per_scene)
-        return self._generate_english_script(dossier, target_duration, num_scenes, seconds_per_scene)
+            return self._generate_hindi_script(
+                dossier, target_duration, num_scenes, seconds_per_scene, planned_structure=planned_structure
+            )
+        return self._generate_english_script(
+            dossier, target_duration, num_scenes, seconds_per_scene, planned_structure=planned_structure
+        )
+
+    @staticmethod
+    def _format_structure_hints(planned_structure: Optional[List[Dict[str, Any]]], start_i: int, count: int) -> str:
+        if not planned_structure:
+            return ""
+        lines: List[str] = ["\nLOCKED VISUAL STRUCTURE (Narration MUST introduce the exact person/date/card shown on screen!):"]
+        for local_i in range(count):
+            idx = start_i + local_i
+            if idx >= len(planned_structure):
+                break
+            p = planned_structure[idx]
+            vt = p.get("visual_type", "real_photo")
+            if vt == "tweet_card":
+                lines.append(f"- Beat {local_i + 1} [tweet_card]: Mention speaker '{p.get('quote_speaker')}' ({p.get('quote_handle')}) date '{p.get('date_badge')}' writing: '{p.get('headline', '')[:80]}'")
+            elif vt == "news_card":
+                lines.append(f"- Beat {local_i + 1} [news_card]: Cite '{p.get('source')}' ({p.get('date_badge')}) report: '{p.get('headline', '')[:80]}'")
+            elif vt == "counter_card":
+                lines.append(f"- Beat {local_i + 1} [counter_card]: Emphasize exact number '{p.get('stat_value')}' shown cleanly on screen.")
+            elif vt == "logo_card":
+                lines.append(f"- Beat {local_i + 1} [logo_card]: Explicitly name '{p.get('entity')}' as its logo pops on screen.")
+            else:
+                lines.append(f"- Beat {local_i + 1} [{vt}]: Entity '{p.get('entity', '')}'")
+        return "\n".join(lines)
 
     def _generate_batched_llm_script(
         self,
@@ -197,6 +254,7 @@ class ScriptWriter:
         target_duration: int,
         num_scenes: int,
         sec_per_scene: float,
+        planned_structure: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[DocumentaryScript]:
         """3-Pass Chapter-Batched Generation: works up to full 25 minutes (120 beats) without 429/cutoff."""
         batch_size = 12
@@ -216,6 +274,7 @@ class ScriptWriter:
             if news_items:
                 ni = news_items[b_idx % len(news_items)]
                 news_hint = f"\nVerified News Headline: {ni.get('headline', '')} ({ni.get('source', '')}, {ni.get('date', '')})"
+            struct_hint = self._format_structure_hints(planned_structure, start_i, count)
 
             is_opening = b_idx == 0
             is_ending = b_idx == total_batches - 1
@@ -226,25 +285,26 @@ class ScriptWriter:
                     f"Batch {b_idx + 1}/{total_batches} | Generate EXACTLY {count} conversational Hinglish spoken beats.\n"
                     f"Continuity context: {prev_context}\n"
                     f"Stage: {'Opening Hook (0-30s curiosity shock)' if is_opening else ('Conclusion' if is_ending else 'Deep Story Investigation')}\n"
-                    f"Verified Fact Sheet ONLY (never invent fake dates):\n{fact_lines}{news_hint}\n\n"
+                    f"Verified Fact Sheet ONLY (never invent fake dates):\n{fact_lines}{news_hint}{struct_hint}\n\n"
                     "STRICT SPOKEN STYLE RULES:\n"
                     "1. Write like someone thinking out loud and explaining directly to a friend — NOT essay/book Hindi.\n"
                     "2. Each beat = 12 to 20 words max, natural short clauses. Every 3rd beat MUST be a Pattern Interrupt (question, contrast, or twist like 'ज़रा सोचिए...', 'लेकिन यहीं असली खेल शुरू होता है').\n"
-                    "3. BAN bookish words: 'महज़', 'निष्कर्षतः', 'इस प्रकार', 'अत्यंत महत्वपूर्ण', 'सर्वविदित है', 'गौरतलब है कि', 'पुनरीक्षण'.\n"
-                    "4. Use compact readable display forms on numbers/English terms: '₹500 Cr', '45%', '2026', 'Supreme Court', 'CJI'.\n"
-                    "5. You may use AT MOST 1-2 tags per beat ONLY from: [pause:0.4s], [slow]...[/slow], [fear]...[/fear], [angry]...[/angry], [fast]...[/fast].\n"
-                    "6. visual_prompt_en MUST be in crisp English for documentary photography/2D cards.\n\n"
-                    'Return strictly a JSON object: {"beats": [{"title": "...", "tagged_narration": "...", "visual_prompt_en": "...", "scene_type": "real_photo|news_card|quote_card|map_card|ai_image", "mood": "mysterious|curious|intense|focused|epic", "on_screen_date": ""}]}'
+                    "3. Whenever a Beat specifies [tweet_card] or [news_card], narration MUST introduce the exact person/source & date explicitly (e.g. 'जैसा कि आप देख सकते हैं, ... ने साफ लिखा').\n"
+                    "4. BAN bookish words: 'महज़', 'निष्कर्षतः', 'इस प्रकार', 'अत्यंत महत्वपूर्ण', 'सर्वविदित है', 'गौरतलब है कि', 'पुनरीक्षण'.\n"
+                    "5. Use compact readable display forms on numbers/English terms: '₹500 Cr', '45%', '2026', 'Supreme Court', 'CJI'.\n"
+                    "6. You may use AT MOST 1-2 tags per beat ONLY from: [pause:0.4s], [slow]...[/slow], [fear]...[/fear], [angry]...[/angry], [fast]...[/fast].\n"
+                    "7. visual_prompt_en MUST be in crisp English for documentary photography/2D cards.\n\n"
+                    'Return strictly a JSON object: {"beats": [{"title": "...", "tagged_narration": "...", "visual_prompt_en": "...", "scene_type": "real_photo|tweet_card|news_card|logo_card|counter_card|quote_card|map_card|ai_image", "mood": "mysterious|curious|intense|focused|epic", "on_screen_date": ""}]}'
                 )
             else:
                 prompt = (
                     f"Topic: {dossier.topic}\n"
                     f"Batch {b_idx + 1}/{total_batches} | Generate EXACTLY {count} engaging conversational documentary beats.\n"
                     f"Continuity: {prev_context}\n"
-                    f"Verified Facts ONLY:\n{fact_lines}{news_hint}\n\n"
-                    "RULES: 15-22 spoken words per beat, direct conversational storytelling, pattern interrupt question every 3rd beat, "
+                    f"Verified Facts ONLY:\n{fact_lines}{news_hint}{struct_hint}\n\n"
+                    "RULES: 15-22 spoken words per beat, direct conversational storytelling, explicitly introduce any planned tweet/news speaker & date, pattern interrupt question every 3rd beat, "
                     "max 1 tag from [pause:0.4s], [slow]...[/slow], [fear]...[/fear], [angry]...[/angry], [fast]...[/fast].\n"
-                    'Return strictly JSON: {"beats": [{"title": "...", "tagged_narration": "...", "visual_prompt_en": "...", "scene_type": "real_photo|news_card|quote_card|map_card|ai_image", "mood": "mysterious|curious|intense|focused|epic", "on_screen_date": ""}]}'
+                    'Return strictly JSON: {"beats": [{"title": "...", "tagged_narration": "...", "visual_prompt_en": "...", "scene_type": "real_photo|tweet_card|news_card|logo_card|counter_card|quote_card|map_card|ai_image", "mood": "mysterious|curious|intense|focused|epic", "on_screen_date": ""}]}'
                 )
 
             payload = self.llm.generate_json(prompt, temperature=0.6, max_tokens=3600)
@@ -285,20 +345,22 @@ class ScriptWriter:
                         beat_index=global_i,
                     )
 
+                plan_item = planned_structure[global_i] if (planned_structure and global_i < len(planned_structure)) else None
                 chap = self._finalize_chapter(
                     idx=global_i,
                     title=str(item.get("title", f"Beat {global_i + 1}")),
                     tagged_narration=raw_tagged,
-                    target_seconds=sec_per_scene,
+                    target_seconds=(plan_item["target_seconds"] if plan_item else sec_per_scene),
                     mood=str(item.get("mood", "curious")).lower(),
                     visual_intent=str(item.get("visual_prompt_en") or item.get("visual_prompt") or dossier.english_title or dossier.topic),
-                    on_screen_date=str(item.get("on_screen_date", "")),
-                    scene_type=str(item.get("scene_type", "real_photo")),
+                    on_screen_date=str((plan_item.get("date_badge") if plan_item else "") or item.get("on_screen_date", "")),
+                    scene_type=str((plan_item.get("visual_type") if plan_item else "") or item.get("scene_type", "real_photo")),
                     dossier=dossier,
                     is_interrupt=is_interrupt,
                     is_hero_hook=(global_i == 0 or global_i % 12 == 0),
                     quotes=quotes,
                     news_items=news_items,
+                    plan_item=plan_item,
                 )
                 chapters.append(chap)
 
@@ -354,8 +416,9 @@ class ScriptWriter:
         is_hero_hook: bool,
         quotes: List[Dict[str, str]],
         news_items: List[Dict[str, str]],
+        plan_item: Optional[Dict[str, Any]] = None,
     ) -> ScriptChapter:
-        """Apply Dual-Layer Speak/Show normalization and visual prompt safety on any chapter."""
+        """Apply Dual-Layer Speak/Show normalization and Structure-First card anchoring on any chapter."""
         subject = dossier.english_title or dossier.title
         display_clean = normalize_devanagari(strip_inline_tags(tagged_narration))
 
@@ -373,24 +436,39 @@ class ScriptWriter:
                 if tok
             ]
 
-        v_type = scene_type
-        if is_hero_hook:
+        valid_types = (
+            "real_photo", "tweet_card", "news_card", "logo_card", "counter_card",
+            "quote_card", "map_card", "stat_card", "ai_image", "hero_ltx_i2v",
+        )
+        v_type = (plan_item.get("visual_type") if plan_item else None) or scene_type
+        if is_hero_hook and not plan_item:
             v_type = "hero_ltx_i2v"
-        elif v_type not in ("real_photo", "news_card", "quote_card", "map_card", "stat_card", "ai_image", "hero_ltx_i2v"):
+        elif v_type not in valid_types:
             v_type = "real_photo"
 
-        news_headline = ""
-        news_source = ""
-        if v_type == "news_card" and news_items:
+        news_headline = (plan_item.get("headline") if plan_item else "") or ""
+        news_source = (plan_item.get("source") if plan_item else "") or ""
+        if v_type == "news_card" and not news_headline and news_items:
             ni = news_items[idx % len(news_items)]
             news_headline = ni.get("headline", "")
             news_source = ni.get("source", "News Desk")
 
-        quote_speaker = ""
-        is_archive_quote = (v_type == "quote_card")
-        if is_archive_quote and quotes:
+        quote_speaker = (plan_item.get("quote_speaker") if plan_item else "") or ""
+        quote_handle = (plan_item.get("quote_handle") if plan_item else "") or ""
+        highlight_phrase = (plan_item.get("highlight_phrase") if plan_item else "") or ""
+        stat_value = (plan_item.get("stat_value") if plan_item else "") or ""
+        entity = (plan_item.get("entity") if plan_item else "") or ""
+        pause_after = float((plan_item.get("pause_after_sec") if plan_item else 0.0) or 0.0)
+
+        is_archive_quote = v_type in ("quote_card", "tweet_card")
+        if is_archive_quote and not quote_speaker and quotes:
             q = quotes[idx % len(quotes)]
             quote_speaker = q.get("speaker", "Record")
+            if not news_headline:
+                news_headline = q.get("quote", "")
+
+        if not highlight_phrase and news_headline:
+            highlight_phrase = " ".join(news_headline.split()[:6])
 
         return ScriptChapter(
             chapter_index=idx + 1,
@@ -413,6 +491,11 @@ class ScriptWriter:
             news_headline=news_headline,
             news_source=news_source,
             quote_speaker=quote_speaker,
+            quote_handle=quote_handle,
+            highlight_phrase=highlight_phrase,
+            stat_value=stat_value,
+            entities_spoken=[entity] if entity else [],
+            pause_after_sec=pause_after,
         )
 
     def _build_visual_prompt(self, subject: str, intent: str, date_tag: str) -> str:
@@ -421,8 +504,42 @@ class ScriptWriter:
             return f"{_2D_STYLE_PREFIX}, depicting {subject}: {intent}{date_note}, clean editorial composition"
         return f"Subject: {subject}, {intent}{date_note}, {ANTI_VIRTUAL_PROMPT_SUFFIX}"
 
+    def _visual_anchor_intro(self, plan_item: Optional[Dict[str, Any]], lang: str) -> str:
+        """Build explicit spoken lead-in introducing exact tweet/news speaker, date, or entity."""
+        if not plan_item:
+            return ""
+        vt = plan_item.get("visual_type", "")
+        date_s = plan_item.get("date_badge", "")
+        if vt == "tweet_card":
+            sp = plan_item.get("quote_speaker", "") or "अधिकारी"
+            if lang == "hi":
+                dt_part = f"{date_s} को " if date_s else ""
+                return f"जैसा कि आप स्क्रीन पर देख सकते हैं — {dt_part}{sp} ने X पर साफ़ लिखा,"
+            dt_part = f"on {date_s}, " if date_s else ""
+            return f"As you can see on screen, {dt_part}{sp} explicitly posted:"
+        if vt == "news_card":
+            src = plan_item.get("source", "") or "रिपोर्ट"
+            if lang == "hi":
+                dt_part = f" ({date_s})" if date_s else ""
+                return f"यहाँ {src}{dt_part} की इस रिपोर्ट पर नज़र डालिए —"
+            return f"Look closely at this {src} report{' from ' + date_s if date_s else ''}:"
+        if vt == "logo_card":
+            ent = plan_item.get("entity", "")
+            if ent:
+                return f"अब बात {ent} की —" if lang == "hi" else f"Now let's look at {ent}:"
+        if vt == "counter_card":
+            st = plan_item.get("stat_value", "")
+            if st:
+                return f"यह आँकड़ा चौंकाने वाला है, पूरे {st} —" if lang == "hi" else f"Look at that number, {st}:"
+        return ""
+
     def _generate_english_script(
-        self, dossier: ResearchDossier, target_duration: int, num_chapters: int, sec_per_ch: float
+        self,
+        dossier: ResearchDossier,
+        target_duration: int,
+        num_chapters: int,
+        sec_per_ch: float,
+        planned_structure: Optional[List[Dict[str, Any]]] = None,
     ) -> DocumentaryScript:
         facts = dossier.key_facts or [dossier.summary]
         timeline = dossier.timeline or []
@@ -456,8 +573,13 @@ class ScriptWriter:
             entity = entities[i % len(entities)]
             is_interrupt = (i % 3 == 0)
 
+            plan_item = planned_structure[i] if (planned_structure and i < len(planned_structure)) else None
+            eff_sec = plan_item["target_seconds"] if plan_item else sec_per_ch
+            eff_date = (plan_item.get("date_badge") if plan_item else "") or date_tag
+            anchor_lead = self._visual_anchor_intro(plan_item, "en")
+
             if i == 0:
-                if sec_per_ch <= 7.0:
+                if eff_sec <= 7.0:
                     tagged = f"[slow]How did {dossier.title} change our world?[/slow] [pause:0.25s]"
                 else:
                     tagged = (
@@ -465,7 +587,7 @@ class ScriptWriter:
                         f"[pause:0.4s] Let's trace what actually happened."
                     )
             elif i == num_chapters - 1:
-                if sec_per_ch <= 7.0:
+                if eff_sec <= 7.0:
                     tagged = f"And its impact on history still echoes today."
                 else:
                     tagged = (
@@ -473,11 +595,11 @@ class ScriptWriter:
                         f"[pause:0.35s] Every decision still echoes today."
                     )
             else:
-                fact_piece = facts[(i - 1) % len(facts)].strip()
+                fact_piece = (plan_item.get("headline") if (plan_item and plan_item.get("headline")) else facts[(i - 1) % len(facts)]).strip()
                 if not fact_piece.endswith((".", "!", "?")):
                     fact_piece += "."
-                bridge = conversational_bridges[(i - 1) % len(conversational_bridges)]
-                raw = f"{bridge} [pause:0.3s] {fact_piece}" if is_interrupt else fact_piece
+                bridge = anchor_lead or conversational_bridges[(i - 1) % len(conversational_bridges)]
+                raw = f"{bridge} [pause:0.3s] {fact_piece}" if (is_interrupt or anchor_lead) else fact_piece
                 tagged = self._fit_tagged_words(raw, target_words)
 
             v_intent = f"{ch_meta[2]} featuring {entity}"
@@ -486,16 +608,17 @@ class ScriptWriter:
                     idx=i,
                     title=f"{ch_meta[0]}" if num_chapters <= 7 else f"{ch_meta[0]} ({i + 1})",
                     tagged_narration=tagged,
-                    target_seconds=sec_per_ch,
+                    target_seconds=eff_sec,
                     mood=ch_meta[1],
                     visual_intent=v_intent,
-                    on_screen_date=date_tag,
-                    scene_type=self._pick_deterministic_scene_type(i, dossier),
+                    on_screen_date=eff_date,
+                    scene_type=(plan_item["visual_type"] if plan_item else self._pick_deterministic_scene_type(i, dossier)),
                     dossier=dossier,
                     is_interrupt=is_interrupt,
                     is_hero_hook=(i == 0 or i % 12 == 0),
                     quotes=dossier.verified_quotes,
                     news_items=dossier.news_items,
+                    plan_item=plan_item,
                 )
             )
 
@@ -513,7 +636,12 @@ class ScriptWriter:
         )
 
     def _generate_hindi_script(
-        self, dossier: ResearchDossier, target_duration: int, num_chapters: int, sec_per_ch: float
+        self,
+        dossier: ResearchDossier,
+        target_duration: int,
+        num_chapters: int,
+        sec_per_ch: float,
+        planned_structure: Optional[List[Dict[str, Any]]] = None,
     ) -> DocumentaryScript:
         """Spontaneous conversational Hinglish fallback (no textbook AI clichés)."""
         chapter_types = [
@@ -550,8 +678,13 @@ class ScriptWriter:
             entity = entities[i % len(entities)]
             is_interrupt = (i % 3 == 0)
 
+            plan_item = planned_structure[i] if (planned_structure and i < len(planned_structure)) else None
+            eff_sec = plan_item["target_seconds"] if plan_item else sec_per_ch
+            eff_date = (plan_item.get("date_badge") if plan_item else "") or date_tag
+            anchor_lead = self._visual_anchor_intro(plan_item, "hi")
+
             if i == 0:
-                if sec_per_ch <= 7.0:
+                if eff_sec <= 7.0:
                     tagged = f"[fear]ज़रा सोचिए — {subject} की असली कहानी क्या है?[/fear] [pause:0.25s]"
                 else:
                     tagged = (
@@ -559,20 +692,26 @@ class ScriptWriter:
                         f"[pause:0.45s] आइए इसे बिल्कुल आसान भाषा में समझते हैं।"
                     )
             elif i == num_chapters - 1:
-                if sec_per_ch <= 7.0:
+                if eff_sec <= 7.0:
                     tagged = f"और यहीं से शुरू होता है असली बदलाव।"
                 else:
                     tagged = (
                         f"[slow]तो सीधा निष्कर्ष यही है — {subject} की यह पूरी कहानी हमें बहुत कुछ सोचने पर मजबूर करती है।[/slow] "
                         f"[pause:0.35s] अब फैसला आपका है।"
                     )
+            elif anchor_lead:
+                base_claim = (
+                    (plan_item.get("headline") if plan_item and plan_item.get("headline") else "")
+                    or (hindi_facts[i - 1] if (hindi_facts and (i - 1) < len(hindi_facts)) else subject)
+                )
+                tagged = f"{anchor_lead} [pause:0.3s] {humanize_hindi_rule_based(base_claim, add_connector=False, beat_index=i)}"
             elif hindi_facts and (i - 1) < len(hindi_facts):
                 raw_fact = humanize_hindi_rule_based(hindi_facts[i - 1], add_connector=is_interrupt, beat_index=i)
                 tagged = f"[slow]{raw_fact}[/slow]" if is_interrupt else raw_fact
             else:
                 frame = spontaneous_frames[(i - 1) % len(spontaneous_frames)].format(subject=subject, entity=entity)
-                if date_tag:
-                    tagged = f"साल {date_tag} में {entity} के आसपास बड़ा बदलाव आया। [pause:0.3s] {frame}"
+                if eff_date:
+                    tagged = f"साल {eff_date} में {entity} के आसपास बड़ा बदलाव आया। [pause:0.3s] {frame}"
                 else:
                     tagged = frame
 
@@ -584,16 +723,17 @@ class ScriptWriter:
                     idx=i,
                     title=ch_meta[0] if num_chapters <= 7 else f"{ch_meta[0]} ({i + 1})",
                     tagged_narration=tagged,
-                    target_seconds=sec_per_ch,
+                    target_seconds=eff_sec,
                     mood=ch_meta[1],
                     visual_intent=v_intent,
-                    on_screen_date=date_tag,
-                    scene_type=self._pick_deterministic_scene_type(i, dossier),
+                    on_screen_date=eff_date,
+                    scene_type=(plan_item["visual_type"] if plan_item else self._pick_deterministic_scene_type(i, dossier)),
                     dossier=dossier,
                     is_interrupt=is_interrupt,
                     is_hero_hook=(i == 0 or i % 12 == 0),
                     quotes=dossier.verified_quotes,
                     news_items=dossier.news_items,
+                    plan_item=plan_item,
                 )
             )
 

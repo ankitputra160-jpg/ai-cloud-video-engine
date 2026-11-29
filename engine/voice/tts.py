@@ -789,6 +789,17 @@ class VoiceEngine:
     ) -> StoryboardManifest:
         """Synthesize expressive emotion-routed voiceover, master audio (-14 LUFS LRA=6),
         lock exact scene.duration to 0.001s (Zero Frame Drift), and run CTC forced alignment."""
+        ext_audio = getattr(self.config, "external_voice_audio", None)
+        if ext_audio and os.path.exists(ext_audio):
+            from engine.voice.audio_cutter import ExternalAudioProcessor
+            logger.info(f"🎙️ Importing external narration '{ext_audio}' with pause-cut & subtitle gap sync...")
+            proc = ExternalAudioProcessor(
+                voice_dir=self.voice_dir,
+                language=self.config.language,
+                fps=self.config.profile.fps,
+            )
+            return proc.process_external_audio(ext_audio, manifest, master_fn=self._master_voice_track)
+
         logger.info(
             f"Synthesizing voiceover for {len(manifest.scenes)} scenes "
             f"(Language: {self.config.language}, Engine: {self.config.voice_engine})..."
@@ -920,6 +931,15 @@ class VoiceEngine:
                     pass
 
             actual_dur = self._probe_duration(mastered_audio, fallback=scene.duration)
+            scene.speech_end_sec = round(actual_dur, 3)
+            trailing_gap = float(getattr(scene, "pause_after_sec", 0.0) or 0.0)
+            if lock_audio_first and trailing_gap >= 0.15 and actual_dur > 0.6:
+                from engine.voice.audio_cutter import append_room_tone_silence
+                gapped = mastered_audio + ".gap.wav"
+                if append_room_tone_silence(mastered_audio, trailing_gap, gapped):
+                    shutil.move(gapped, mastered_audio)
+                    actual_dur = self._probe_duration(mastered_audio, fallback=actual_dur + trailing_gap)
+
             if lock_audio_first and actual_dur > 0.6:
                 # Audio-First Timing Lock: align scene duration strictly to frame boundary (0.001s exact)
                 frame_locked_dur = round(max(1.2, round(actual_dur * fps) / fps), 3)
@@ -955,17 +975,21 @@ class VoiceEngine:
             if not align_audio or not os.path.exists(align_audio):
                 continue
 
+            # Lock captions strictly to spoken span (0..speech_end_sec) so subtitles HIDE during trailing visual gaps!
+            speech_span = float(getattr(scene, "speech_end_sec", None) or scene.duration)
+            speech_span = min(float(scene.duration), max(0.5, speech_span))
+
             words_to_align = scene.speak_words or scene.narration.split()
             edge_wt = scene_edge_timings.get(scene.scene_id)
             if (not use_ctc) and edge_wt:
                 speak_timings = ForcedAligner.align_with_word_boundaries(
-                    words_to_align, edge_wt, audio_duration=scene.duration
+                    words_to_align, edge_wt, audio_duration=speech_span
                 )
             else:
                 speak_timings = self._aligner.align_speak_words(
                     align_audio,
                     words_to_align,
-                    audio_duration=scene.duration,
+                    audio_duration=speech_span,
                     language="hin" if self.config.language == "hi" else "eng",
                 )
 
@@ -973,7 +997,7 @@ class VoiceEngine:
                 scene.word_timings = ForcedAligner.map_speak_timings_to_show_spans(
                     speak_timings,
                     scene.display_spans,
-                    audio_duration=scene.duration,
+                    audio_duration=speech_span,
                 )
             else:
                 scene.word_timings = speak_timings

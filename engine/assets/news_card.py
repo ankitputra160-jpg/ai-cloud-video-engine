@@ -8,10 +8,12 @@ Renders watermark-free Dhruv Rathee style editorial visuals via:
 """
 import html as _html
 import logging
+import math
 import os
+import re
 import subprocess
 import tempfile
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 
 from engine.assets.motion import animate_image_to_video
 from engine.text.devanagari import (
@@ -61,16 +63,41 @@ class InvestigativeCardGenerator:
         duration: float = 4.0,
         camera: str = "push_in",
         portrait_path: Optional[str] = None,
+        highlight_phrase: str = "",
+        quote_handle: str = "",
+        stat_value: str = "",
+        entities: Optional[List[str]] = None,
     ) -> Optional[str]:
         """Create a dynamic 2D editorial MP4 clip (no watermark, intact Hindi matras)."""
         dur = max(1.5, float(duration))
         clean_head = normalize_devanagari(headline) or "Documentary Report"
         clean_src = normalize_devanagari(source) or "Public Record"
         clean_date = normalize_devanagari(date_badge)
+        clean_hl = normalize_devanagari(highlight_phrase) or " ".join(clean_head.split()[:6])
+
+        # v4.0 Python-to-FFmpeg animated proof cards (focused highlighter sweep + post-highlight zoom,
+        # authentic X/Twitter tweet_card, V1/V2 warm cream logo_card, dark hero counter_card)
+        if card_type in ("news_card", "tweet_card", "logo_card", "counter_card"):
+            anim_res = self._render_animated_proof_clip(
+                output_path=output_path,
+                card_type=card_type,
+                headline=clean_head,
+                source=clean_src,
+                date_badge=clean_date,
+                duration=dur,
+                portrait_path=portrait_path,
+                highlight_phrase=clean_hl,
+                quote_handle=quote_handle,
+                stat_value=stat_value,
+                entities=entities,
+            )
+            if anim_res:
+                return anim_res
 
         if self._has_playwright():
             pw_res = self._render_via_playwright(
-                output_path, card_type, clean_head, clean_src, clean_date, dur, camera, portrait_path
+                output_path, card_type, clean_head, clean_src, clean_date, dur, camera, portrait_path,
+                highlight_phrase=clean_hl, quote_handle=quote_handle, stat_value=stat_value,
             )
             if pw_res:
                 return pw_res
@@ -99,8 +126,30 @@ class InvestigativeCardGenerator:
         # Pure FFmpeg + libass fallback (guarantees Hindi shaping even without Pillow or Chromium)
         return self._render_via_ffmpeg_ass(output_path, card_type, clean_head, clean_src, clean_date, dur)
 
+    @staticmethod
+    def _highlight_html(headline: str, highlight_phrase: str) -> str:
+        """Wrap only the focused `highlight_phrase` inside `<span class='highlight'>` cleanly."""
+        esc_h = _html.escape(headline)
+        clean_hl = _html.escape((highlight_phrase or "").strip())
+        if clean_hl and clean_hl in esc_h:
+            return esc_h.replace(clean_hl, f'<span class="highlight">{clean_hl}</span>', 1)
+        words = esc_h.split()
+        if len(words) <= 6:
+            return f'<span class="highlight">{esc_h}</span>'
+        hl_part = " ".join(words[:6])
+        rest = " ".join(words[6:])
+        return f'<span class="highlight">{hl_part}</span> {rest}'
+
     def _build_html_document(
-        self, card_type: str, headline: str, source: str, date_badge: str, portrait_b64: str = ""
+        self,
+        card_type: str,
+        headline: str,
+        source: str,
+        date_badge: str,
+        portrait_b64: str = "",
+        highlight_phrase: str = "",
+        quote_handle: str = "",
+        stat_value: str = "",
     ) -> str:
         bold_uri = _font_file_uri("NotoSansDevanagari-Bold.ttf")
         reg_uri = _font_file_uri("NotoSansDevanagari-Regular.ttf")
@@ -109,6 +158,7 @@ class InvestigativeCardGenerator:
         esc_h = _html.escape(headline)
         esc_s = _html.escape(source)
         esc_d = _html.escape(date_badge)
+        focused_html = self._highlight_html(headline, highlight_phrase)
 
         font_css = f"""
         @font-face {{ font-family: 'NotoDeva'; src: url('{reg_uri}'); font-weight: 400; }}
@@ -123,6 +173,32 @@ class InvestigativeCardGenerator:
         }}
         """
 
+        if card_type == "tweet_card":
+            handle_s = _html.escape(quote_handle or f"@{re.sub(r'[^a-z0-9]', '', source.lower())[:14] or 'verified'}")
+            avatar_html = (
+                f'<img src="data:image/png;base64,{portrait_b64}" class="x-av"/>'
+                if portrait_b64 else f'<div class="x-init">{_html.escape((source[:1] or "X").upper())}</div>'
+            )
+            return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{font_css}
+            body {{ background: radial-gradient(circle at 30% 25%, #162033 0%, #070b14 100%); }}
+            .x-card {{ width: 76%; padding: 56px 64px; background: #0f1419; color: #f8fafc;
+                border-radius: 24px; border: 2px solid #2f3336; box-shadow: 0 36px 90px rgba(0,0,0,0.75); }}
+            .x-head {{ display: flex; align-items: center; gap: 22px; margin-bottom: 30px; }}
+            .x-av, .x-init {{ width: 88px; height: 88px; border-radius: 999px; object-fit: cover; }}
+            .x-init {{ background: #1d9bf0; color: #fff; font-size: 40px; font-weight: 700; display: flex; align-items: center; justify-content: center; }}
+            .x-name {{ font-size: 34px; font-weight: 700; display: flex; align-items: center; gap: 10px; }}
+            .x-tick {{ background: #1d9bf0; color: #fff; border-radius: 999px; padding: 2px 10px; font-size: 20px; }}
+            .x-handle {{ font-size: 24px; color: #71767b; margin-top: 4px; }}
+            .x-body {{ font-size: 46px; line-height: 1.46; font-weight: 700; margin-bottom: 28px; }}
+            .highlight {{ background: linear-gradient(104deg, rgba(250,204,21,0) 1%, rgba(250,204,21,0.42) 3%, rgba(250,204,21,0.38) 97%, rgba(250,204,21,0) 99%);
+                background-size: var(--sweep-pct, 100%) 85%; background-repeat: no-repeat; padding: 2px 8px; border-radius: 6px; color: #fef08a; }}
+            .x-foot {{ font-size: 24px; color: #71767b; border-top: 1px solid #2f3336; padding-top: 18px; }}
+            </style></head><body><div class="x-card">
+            <div class="x-head">{avatar_html}<div><div class="x-name">{esc_s} <span class="x-tick">✓</span></div><div class="x-handle">{handle_s}</div></div></div>
+            <div class="x-body">{focused_html}</div>
+            <div class="x-foot">{esc_d or 'Public Post'} • X / Official Statement</div>
+            </div></body></html>"""
+
         if card_type == "news_card":
             return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{font_css}
             body {{ background: radial-gradient(circle at 30% 20%, #1e293b 0%, #090d16 100%); }}
@@ -133,7 +209,7 @@ class InvestigativeCardGenerator:
             }}
             .meta {{ display: flex; justify-content: space-between; font-size: 26px; font-weight: 700;
                 color: #b91c1c; border-bottom: 2px solid #d6d3c9; padding-bottom: 18px; margin-bottom: 34px; text-transform: uppercase; }}
-            .headline {{ font-size: 56px; line-height: 1.48; font-weight: 700; color: #0f172a; }}
+            .headline {{ font-size: 54px; line-height: 1.48; font-weight: 700; color: #0f172a; }}
             .highlight {{
                 background-image: linear-gradient(104deg, rgba(250,204,21,0) 0.8%, rgba(250,204,21,0.90) 2.5%, rgba(250,204,21,0.85) 96%, rgba(250,204,21,0) 99%);
                 background-repeat: no-repeat;
@@ -148,7 +224,7 @@ class InvestigativeCardGenerator:
             </style></head><body>
             <div class="paper">
               <div class="meta"><span>{esc_s}</span><span>{esc_d or 'VERIFIED RECORD'}</span></div>
-              <div class="headline"><span class="highlight">{esc_h}</span></div>
+              <div class="headline">{focused_html}</div>
             </div></body></html>"""
 
         if card_type == "quote_card":
@@ -268,6 +344,328 @@ class InvestigativeCardGenerator:
         <div class="badge">{esc_d or esc_s}</div><div class="val">{esc_h}</div>
         </div></body></html>"""
 
+    @staticmethod
+    def _draw_entity_emblem(draw, entity: str, cx: int, cy: int, radius: int) -> None:
+        """Draw crisp vector brand/institution emblem matched to spoken entity (V1/V2 aesthetic)."""
+        low = (entity or "").lower()
+        if "youtube" in low:
+            draw.rounded_rectangle([cx - radius, cy - int(radius * 0.7), cx + radius, cy + int(radius * 0.7)], radius=22, fill="#DC2626")
+            pts = [(cx - int(radius * 0.28), cy - int(radius * 0.36)), (cx - int(radius * 0.28), cy + int(radius * 0.36)), (cx + int(radius * 0.42), cy)]
+            draw.polygon(pts, fill="#FFFFFF")
+        elif "claude" in low or "anthropic" in low:
+            draw.rounded_rectangle([cx - radius, cy - radius, cx + radius, cy + radius], radius=24, fill="#1E1B18")
+            for ang in range(0, 360, 45):
+                rad = math.radians(ang)
+                x2, y2 = cx + int(math.cos(rad) * radius * 0.62), cy + int(math.sin(rad) * radius * 0.62)
+                draw.line([(cx, cy), (x2, y2)], fill="#D97757", width=max(5, radius // 8))
+        elif "github" in low:
+            draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius], fill="#111827", outline="#334155", width=4)
+            draw.ellipse([cx - int(radius * 0.42), cy - int(radius * 0.28), cx + int(radius * 0.42), cy + int(radius * 0.48)], fill="#F8FAFC")
+        elif "upi" in low or "npci" in low:
+            draw.rounded_rectangle([cx - radius, cy - radius, cx + radius, cy + radius], radius=24, fill="#0F172A", outline="#38BDF8", width=4)
+            p1 = [(cx - 18, cy - 26), (cx + 22, cy), (cx - 18, cy + 26), (cx - 4, cy)]
+            p2 = [(cx + 2, cy - 26), (cx + 42, cy), (cx + 2, cy + 26), (cx + 16, cy)]
+            draw.polygon(p1, fill="#F97316")
+            draw.polygon(p2, fill="#16A34A")
+        elif "supreme" in low or "court" in low or "rbi" in low or "bank" in low:
+            draw.rounded_rectangle([cx - radius, cy - radius, cx + radius, cy + radius], radius=24, fill="#1E293B", outline="#F59E0B", width=4)
+            draw.polygon([(cx, cy - int(radius * 0.6)), (cx - int(radius * 0.55), cy - int(radius * 0.25)), (cx + int(radius * 0.55), cy - int(radius * 0.25))], fill="#F59E0B")
+            for dx in (-int(radius * 0.34), 0, int(radius * 0.34)):
+                draw.rectangle([cx + dx - 7, cy - int(radius * 0.20), cx + dx + 7, cy + int(radius * 0.38)], fill="#F8FAFC")
+            draw.rectangle([cx - int(radius * 0.55), cy + int(radius * 0.40), cx + int(radius * 0.55), cy + int(radius * 0.54)], fill="#F59E0B")
+        else:
+            draw.rounded_rectangle([cx - radius, cy - radius, cx + radius, cy + radius], radius=24, fill="#1D4ED8")
+            font_p = resolve_devanagari_font("Baloo2-Bold.ttf")
+            if font_p:
+                from PIL import ImageFont
+                ef = ImageFont.truetype(font_p, max(28, int(radius * 0.9)))
+                ch = (entity.strip()[:2] or "AI").upper()
+                draw.text((cx, cy), ch, font=ef, fill="#FFFFFF", anchor="mm")
+
+    @staticmethod
+    def _compute_focused_highlight_rects(
+        lines: List[str],
+        highlight_phrase: str,
+        x_start: int,
+        y_start: int,
+        line_step: int,
+        font,
+        use_raqm: bool,
+        lang_tag: str,
+    ) -> List[Tuple[int, int, int, int]]:
+        """Locate exact bounding boxes of ONLY the focused `highlight_phrase` tokens across wrapped lines."""
+        hl_tokens = [re.sub(r"[^\w\u0900-\u097F₹%]+", "", t).lower() for t in (highlight_phrase or "").split() if t.strip()]
+        hl_tokens = [t for t in hl_tokens if t]
+
+        def _measure_w(txt: str) -> float:
+            if not txt:
+                return 0.0
+            try:
+                return float(font.getlength(txt, language=lang_tag)) if use_raqm else float(font.getlength(txt))
+            except Exception:
+                return float(font.getlength(txt))
+
+        flat_words: List[Tuple[int, str, float, float, int]] = []
+        for l_idx, ln in enumerate(lines):
+            y_ln = y_start + l_idx * line_step
+            words = ln.split(" ")
+            for wi, w in enumerate(words):
+                prefix = " ".join(words[:wi]) + (" " if wi else "")
+                wx0 = x_start + _measure_w(prefix)
+                wx1 = wx0 + _measure_w(w)
+                flat_words.append((l_idx, w, wx0, wx1, y_ln))
+
+        if not flat_words:
+            return []
+
+        start_wi, end_wi = 0, min(len(flat_words) - 1, 5)
+        if hl_tokens:
+            norm_flat = [re.sub(r"[^\w\u0900-\u097F₹%]+", "", w[1]).lower() for w in flat_words]
+            best_score, best_span = 0, (start_wi, end_wi)
+            win = min(len(norm_flat), max(1, len(hl_tokens)))
+            for i in range(len(norm_flat) - win + 1):
+                sub = norm_flat[i:i + win]
+                score = sum(1 for tok in hl_tokens if tok in sub)
+                if score > best_score:
+                    best_score = score
+                    best_span = (i, min(len(norm_flat) - 1, i + win - 1))
+            if best_score > 0:
+                start_wi, end_wi = best_span
+
+        # Group highlighted word spans by line so multi-line focus highlights sweep sequentially!
+        per_line: Dict[int, List[Tuple[float, float, int]]] = {}
+        bbox_sample = font.getbbox("आA")
+        h_box = max(28, (bbox_sample[3] - bbox_sample[1]) + 10)
+        for idx in range(start_wi, end_wi + 1):
+            l_idx, _, wx0, wx1, y_ln = flat_words[idx]
+            per_line.setdefault(l_idx, []).append((wx0, wx1, y_ln))
+
+        rects: List[Tuple[int, int, int, int]] = []
+        for l_idx in sorted(per_line):
+            items = per_line[l_idx]
+            rx0 = int(min(it[0] for it in items) - 8)
+            rx1 = int(max(it[1] for it in items) + 8)
+            ry0 = int(items[0][2] - 4)
+            ry1 = int(ry0 + h_box)
+            rects.append((rx0, ry0, rx1, ry1))
+        return rects
+
+    def _render_animated_proof_clip(
+        self,
+        output_path: str,
+        card_type: str,
+        headline: str,
+        source: str,
+        date_badge: str,
+        duration: float,
+        portrait_path: Optional[str] = None,
+        highlight_phrase: str = "",
+        quote_handle: str = "",
+        stat_value: str = "",
+        entities: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        """Python-to-FFmpeg studio renderer with focused highlighter sweep, readability hold, and post-highlight zoom."""
+        try:
+            from PIL import Image, ImageDraw, ImageFont
+        except ImportError:
+            return None
+
+        font_path = resolve_devanagari_font("Baloo2-Bold.ttf") or resolve_devanagari_font("Khand-Bold.ttf")
+        if not font_path:
+            return None
+        use_raqm = check_raqm_support()
+        kw = {"layout_engine": ImageFont.Layout.RAQM} if use_raqm else {}
+        lang_tag = "hi" if contains_devanagari(headline + source) else "en"
+
+        w, h, fps = self.width, self.height, self.fps
+        total_frames = max(25, int(round(duration * fps)))
+        px, py = int(w * 0.10), int(h * 0.16)
+        cw, ch = w - 2 * px, h - 2 * py
+
+        title_sz = max(38, h // 21)
+        meta_sz = max(24, h // 38)
+        hero_sz = max(72, h // 10)
+        title_f = ImageFont.truetype(font_path, title_sz, **kw)
+        meta_f = ImageFont.truetype(font_path, meta_sz, **kw)
+        hero_f = ImageFont.truetype(font_path, hero_sz, **kw)
+
+        # Build static backdrop canvas BEFORE drawing highlighted/animated text so marker blends behind text cleanly!
+        if card_type == "tweet_card":
+            bg_col, card_col, border_col, fg_col, muted_col = "#070B14", "#0F1419", "#2F3336", "#F8FAFC", "#8B98A5"
+            hl_fill = (250, 204, 21, 95)
+        elif card_type == "logo_card":
+            bg_col, card_col, border_col, fg_col, muted_col = "#EAE5DA", "#FFFFFF", "#D6D0C4", "#111827", "#6B7280"
+            hl_fill = (253, 224, 71, 210)
+        elif card_type == "counter_card":
+            bg_col, card_col, border_col, fg_col, muted_col = "#0E0E10", "#18181B", "#27272A", "#F8FAFC", "#A1A1AA"
+            hl_fill = (16, 185, 129, 95)
+        else:  # news_card (Dhruv Rathee cream paper cutting)
+            bg_col, card_col, border_col, fg_col, muted_col = "#0B1220", "#F8F5EC", "#B91C1C", "#0F172A", "#B91C1C"
+            hl_fill = (253, 224, 71, 225)
+
+        bg_base = Image.new("RGB", (w, h), bg_col)
+        d_bg = ImageDraw.Draw(bg_base)
+        d_bg.rounded_rectangle([px, py, px + cw, py + ch], radius=24, fill=card_col, outline=border_col, width=5)
+
+        rects: List[Tuple[int, int, int, int]] = []
+        lines: List[str] = []
+        text_x = px + 64
+        text_y = py + 150
+        line_step = int(title_sz * 1.48)
+
+        if card_type == "tweet_card":
+            av_x, av_y, av_sz = px + 64, py + 48, 86
+            pasted = False
+            if portrait_path and os.path.exists(portrait_path):
+                try:
+                    import io
+                    with open(portrait_path, "rb") as pf:
+                        p_bytes = pf.read()
+                    av = Image.open(io.BytesIO(p_bytes)).convert("RGBA").resize((av_sz, av_sz))
+                    mask = Image.new("L", (av_sz, av_sz), 0)
+                    ImageDraw.Draw(mask).ellipse([0, 0, av_sz, av_sz], fill=255)
+                    bg_base.paste(av.convert("RGB"), (av_x, av_y), mask)
+                    pasted = True
+                except Exception:
+                    pass
+            if not pasted:
+                d_bg.ellipse([av_x, av_y, av_x + av_sz, av_y + av_sz], fill="#1D9BF0")
+                d_bg.text((av_x + av_sz // 2, av_y + av_sz // 2), (source[:1] or "X").upper(), font=title_f, fill="#FFFFFF", anchor="mm")
+            d_bg.text((av_x + av_sz + 24, av_y + 8), f"{source}  ✓", font=meta_f, fill="#F8FAFC")
+            handle_str = quote_handle or f"@{re.sub(r'[^a-z0-9]', '', source.lower())[:14] or 'verified'}"
+            d_bg.text((av_x + av_sz + 24, av_y + 46), handle_str, font=meta_f, fill="#1D9BF0")
+            d_bg.line([(px + 64, py + ch - 88), (px + cw - 64, py + ch - 88)], fill="#2F3336", width=2)
+            d_bg.text((px + 64, py + ch - 68), f"{date_badge or 'Verified Record'}  •  X Post", font=meta_f, fill=muted_col)
+            text_y = py + 178
+            lines = wrap_indic_text(headline, max_graphemes=32, max_lines=4)[:4]
+            rects = self._compute_focused_highlight_rects(lines, highlight_phrase, text_x, text_y, line_step, title_f, use_raqm, lang_tag)
+        elif card_type == "news_card":
+            d_bg.rectangle([px, py, px + cw, py + 16], fill="#B91C1C")
+            d_bg.text((px + 64, py + 48), source.upper(), font=meta_f, fill="#B91C1C")
+            d_bg.text((px + cw - 64, py + 48), date_badge or "ARCHIVE RECORD", font=meta_f, fill="#64748B", anchor="ra")
+            d_bg.line([(px + 64, py + 106), (px + cw - 64, py + 106)], fill="#D6D3C9", width=3)
+            lines = wrap_indic_text(headline, max_graphemes=32, max_lines=4)[:4]
+            rects = self._compute_focused_highlight_rects(lines, highlight_phrase, text_x, text_y, line_step, title_f, use_raqm, lang_tag)
+        elif card_type == "logo_card":
+            ent = (entities[0] if entities else "") or source or headline
+            d_bg.rounded_rectangle([px + 56, py + 44, px + 260, py + 92], radius=22, fill="#111827")
+            d_bg.text((px + 158, py + 68), date_badge or "TOPIC", font=meta_f, fill="#FFFFFF", anchor="mm")
+            self._draw_entity_emblem(d_bg, ent, px + cw // 2, py + int(ch * 0.34), radius=min(96, ch // 6))
+            d_bg.text((px + cw // 2, py + int(ch * 0.56)), ent[:32], font=title_f, fill=fg_col, anchor="mm")
+            sub_lines = wrap_indic_text(headline, max_graphemes=36, max_lines=2)[:2]
+            sy = py + int(ch * 0.66)
+            for sln in sub_lines:
+                d_bg.text((px + cw // 2, sy), sln, font=meta_f, fill=muted_col, anchor="mm")
+                sy += int(meta_sz * 1.45)
+        elif card_type == "counter_card":
+            d_bg.rounded_rectangle([px + 56, py + 44, px + 300, py + 92], radius=22, fill="#27272A")
+            d_bg.text((px + 178, py + 68), (date_badge or "KEY STAT")[:16], font=meta_f, fill="#34D399", anchor="mm")
+            sub_lines = wrap_indic_text(headline, max_graphemes=36, max_lines=2)[:2]
+            sy = py + int(ch * 0.72)
+            for sln in sub_lines:
+                d_bg.text((px + cw // 2, sy), sln, font=meta_f, fill=muted_col, anchor="mm")
+                sy += int(meta_sz * 1.45)
+
+        # Target focal point for subtle post-highlight zoom (center of focused highlight box)
+        if rects:
+            fc_x = sum((r[0] + r[2]) * 0.5 for r in rects) / len(rects)
+            fc_y = sum((r[1] + r[3]) * 0.5 for r in rects) / len(rects)
+        else:
+            fc_x, fc_y = w * 0.5, h * 0.5
+
+        num_match = re.search(r"([\d,.]+)", stat_value or headline)
+        stat_target = float(num_match.group(1).replace(",", "")) if num_match else 100.0
+        stat_template = stat_value or (num_match.group(0) if num_match else "100%")
+
+        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+        cmd = [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+            "-vf", "vignette=PI/6:mode=backward,noise=alls=3:allf=t,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
+            "-pix_fmt", "yuv420p", "-t", f"{duration:.3f}",
+            output_path,
+        ]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            for f_i in range(total_frames):
+                p = f_i / max(1, total_frames - 1)
+                frame = bg_base.copy()
+
+                if card_type in ("news_card", "tweet_card"):
+                    # Stage 1 (0..0.14): Read establish | Stage 2 (0.14..0.58): Smooth highlight | Stage 3 (0.58..1.0): Hold & Zoom
+                    hl_p = max(0.0, min(1.0, (p - 0.14) / 0.44))
+                    if hl_p > 0 and rects:
+                        ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                        od = ImageDraw.Draw(ov)
+                        total_span = sum(max(1, r[2] - r[0]) for r in rects)
+                        budget = hl_p * total_span
+                        for rx0, ry0, rx1, ry1 in rects:
+                            if budget <= 0:
+                                break
+                            seg_w = max(1, rx1 - rx0)
+                            draw_w = min(seg_w, int(round(budget)))
+                            od.rounded_rectangle([rx0, ry0, rx0 + draw_w, ry1], radius=8, fill=hl_fill)
+                            budget -= seg_w
+                        frame = Image.alpha_composite(frame.convert("RGBA"), ov).convert("RGB")
+
+                    fd = ImageDraw.Draw(frame)
+                    for l_idx, ln in enumerate(lines):
+                        fd.text((text_x, text_y + l_idx * line_step), ln, font=title_f, fill=fg_col)
+
+                    # Gentle zoom AFTER highlighter completes (`0.58..1.00`) so highlighted words become bigger & clearer
+                    zoom_p = max(0.0, (p - 0.58) / 0.42)
+                    zoom = 1.0 + 0.075 * (1.0 - (1.0 - zoom_p) ** 2)
+                elif card_type == "logo_card":
+                    fd = ImageDraw.Draw(frame)
+                    bar_x0, bar_x1, bar_y = px + 64, px + cw - 64, py + ch - 48
+                    fd.rounded_rectangle([bar_x0, bar_y, bar_x1, bar_y + 8], radius=4, fill="#E5E7EB")
+                    fd.rounded_rectangle([bar_x0, bar_y, bar_x0 + int((bar_x1 - bar_x0) * p), bar_y + 8], radius=4, fill="#DC2626")
+                    zoom = 1.0 + 0.03 * p
+                else:  # counter_card
+                    fd = ImageDraw.Draw(frame)
+                    cnt_p = min(1.0, p / 0.65)
+                    eased_cnt = 1.0 - (1.0 - cnt_p) ** 3
+                    cur_v = stat_target * eased_cnt
+                    cur_str = f"{cur_v:,.1f}" if "." in (num_match.group(1) if num_match else "") else f"{int(round(cur_v)):,}"
+                    disp_stat = re.sub(r"[\d,.]+", cur_str, stat_template, count=1) if num_match else stat_template
+                    fd.text((px + cw // 2, py + int(ch * 0.42)), disp_stat, font=hero_f, fill="#34D399", anchor="mm")
+                    # Segmented multi-color progress bar (V2 style)
+                    seg_cols = ("#34D399", "#38BDF8", "#FACC15", "#F97316", "#A78BFA")
+                    bx0, bw_tot, by = px + 96, cw - 192, py + int(ch * 0.58)
+                    fill_w = int(bw_tot * eased_cnt)
+                    seg_w = max(12, bw_tot // len(seg_cols))
+                    for si, scol in enumerate(seg_cols):
+                        sx0 = bx0 + si * seg_w
+                        sx1 = min(bx0 + fill_w, sx0 + seg_w - 6)
+                        if sx1 > sx0:
+                            fd.rounded_rectangle([sx0, by, sx1, by + 14], radius=6, fill=scol)
+                    zoom = 1.0 + 0.03 * p
+
+                if zoom > 1.001:
+                    crop_w = w / zoom
+                    crop_h = h / zoom
+                    cx = max(crop_w * 0.5, min(w - crop_w * 0.5, fc_x * 0.65 + w * 0.5 * 0.35))
+                    cy = max(crop_h * 0.5, min(h - crop_h * 0.5, fc_y * 0.65 + h * 0.5 * 0.35))
+                    frame = frame.crop((cx - crop_w * 0.5, cy - crop_h * 0.5, cx + crop_w * 0.5, cy + crop_h * 0.5)).resize(
+                        (w, h), Image.Resampling.BILINEAR
+                    )
+
+                proc.stdin.write(frame.tobytes())
+
+            proc.stdin.close()
+            proc.communicate(timeout=180)
+            return output_path if (proc.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 4000) else None
+        except Exception as e:
+            logger.debug(f"Animated proof card pipe fallback: {e}")
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            proc.kill()
+            return None
+
     def _render_via_playwright(
         self,
         output_path: str,
@@ -278,12 +676,16 @@ class InvestigativeCardGenerator:
         duration: float,
         camera: str,
         portrait_path: Optional[str],
+        highlight_phrase: str = "",
+        quote_handle: str = "",
+        stat_value: str = "",
     ) -> Optional[str]:
         import base64
         portrait_b64 = ""
         if portrait_path and os.path.exists(portrait_path):
             try:
-                img_bytes = open(portrait_path, "rb").read()
+                with open(portrait_path, "rb") as f:
+                    img_bytes = f.read()
                 try:
                     from rembg import remove
                     img_bytes = remove(img_bytes)
@@ -293,7 +695,16 @@ class InvestigativeCardGenerator:
             except Exception:
                 pass
 
-        html_doc = self._build_html_document(card_type, headline, source, date_badge, portrait_b64)
+        html_doc = self._build_html_document(
+            card_type,
+            headline,
+            source,
+            date_badge,
+            portrait_b64,
+            highlight_phrase=highlight_phrase,
+            quote_handle=quote_handle,
+            stat_value=stat_value,
+        )
         png_tmp = output_path + ".pw.png"
         try:
             from playwright.sync_api import sync_playwright

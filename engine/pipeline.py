@@ -98,9 +98,15 @@ class DocumentaryPipeline:
                 logger.info(f"✅ Research locked: '{dossier.title}' ({len(dossier.key_facts)} facts, {len(dossier.news_items)} news items)")
 
             # -------------------------------------------------------------
-            # STAGE B: 3-Pass Spontaneous Script + Humanizer Critic + Span-ID
+            # STAGE B1: Structure-First Evidence & Beat Skeleton Planning
             # -------------------------------------------------------------
-            logger.info("\n--- STAGE B: 3-Pass Spontaneous Script & Hindi Humanizer ---")
+            logger.info("\n--- STAGE B1: Structure-First Evidence & Card Blueprint ---")
+            planned_structure = StoryboardEngine.plan_structure(dossier, self.config.duration)
+
+            # -------------------------------------------------------------
+            # STAGE B2: Visual-Anchored 3-Pass Spontaneous Script & Humanizer
+            # -------------------------------------------------------------
+            logger.info("\n--- STAGE B2: Visually-Anchored Script & Hindi Humanizer ---")
             writer = ScriptWriter(
                 language=self.config.language,
                 words_per_minute=self.config.voice_settings.get("words_per_minute", 130),
@@ -110,13 +116,18 @@ class DocumentaryPipeline:
                 hf_token=self.config.hf_token,
                 llm_mode=self.config.llm_mode,
             )
-            script: DocumentaryScript = writer.generate_script(dossier, self.config.duration)
+            script: DocumentaryScript = writer.generate_script(
+                dossier, self.config.duration, planned_structure=planned_structure
+            )
 
             with open(script_path, "w", encoding="utf-8") as f:
                 json.dump(script.to_dict(), f, indent=2, ensure_ascii=False)
             script_md_path = os.path.join(self.work_dir, "2d_script.md")
             with open(script_md_path, "w", encoding="utf-8") as f:
                 f.write(script.to_2d_markdown())
+            vo_txt_path = os.path.join(self.work_dir, "voiceover_script.txt")
+            with open(vo_txt_path, "w", encoding="utf-8") as f:
+                f.write(script.to_voiceover_script_txt())
             self.checkpoint.mark_stage_done("script", script_path)
             logger.info(f"✅ Script composed: {len(script.chapters)} beats, {script.total_words} display words")
 
@@ -133,6 +144,21 @@ class DocumentaryPipeline:
             manifest.save_json(manifest_path)
             self.checkpoint.mark_stage_done("storyboard", manifest_path)
             logger.info(f"✅ Storyboard ready: {len(manifest.scenes)} chapters, planned {manifest.total_duration:.1f}s")
+
+        if getattr(self.config, "script_only", False):
+            vo_txt_path = os.path.join(self.work_dir, "voiceover_script.txt")
+            if not os.path.exists(vo_txt_path):
+                with open(vo_txt_path, "w", encoding="utf-8") as f:
+                    f.write("\n\n".join(s.narration for s in manifest.scenes))
+            logger.info(f"📝 Script-Only Mode complete! Generate your audio from: {vo_txt_path}")
+            return {
+                "success": True,
+                "script_only": True,
+                "voiceover_script_txt": vo_txt_path,
+                "storyboard_path": manifest_path,
+                "manifest": manifest.to_dict(),
+                "elapsed_seconds": time.time() - start_time,
+            }
 
         # -------------------------------------------------------------
         # STAGE D (AUDIO-FIRST): Emotion Voice Synthesis + MMS-300M Sync + Subtitles
@@ -326,6 +352,9 @@ def main():
     parser.add_argument("--voice-ref-text", default=None, help="Exact spoken transcript matching --voice-ref audio")
     parser.add_argument("--elevenlabs-voice-id", default=None, help="Optional ElevenLabs Voice ID (skips IVC clone)")
     parser.add_argument("--bgm-bank-dir", default=None, help="Directory holding 4-mood CC0 BGM folders")
+    parser.add_argument("--script-only", action="store_true", help="Stop after Research+Structure+Script and export voiceover_script.txt")
+    parser.add_argument("--voice-audio", default=None, help="External human/AI narration .mp3/.wav to auto-cut, gap-pad & sync")
+    parser.add_argument("--no-xfade", action="store_true", help="Use fast stream-copy concat instead of smooth xfade transitions")
     parser.add_argument("--preview-only", action="store_true", help="Render fast 3-beat Hook preview before full 25m render")
     parser.add_argument("--no-ai-video", action="store_true", help="Skip LTX-Video I2V hook generation")
     parser.add_argument("--thumbnail", default=None, help="Output thumbnail JPG path")
@@ -348,6 +377,9 @@ def main():
         voice_ref_text=args.voice_ref_text,
         elevenlabs_voice_id=args.elevenlabs_voice_id,
         bgm_bank_dir=args.bgm_bank_dir,
+        script_only=args.script_only,
+        external_voice_audio=args.voice_audio,
+        enable_xfade=(not args.no_xfade),
         enable_ai_video=(not args.no_ai_video),
         preview_only=args.preview_only,
         thumbnail_path=args.thumbnail,

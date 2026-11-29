@@ -47,6 +47,7 @@ on:
         type: choice
         options:
           - ass_karaoke
+          - glow_karaoke
           - pill_box
           - srt_classic
       voice_engine:

@@ -5,10 +5,34 @@ Implements Span-ID Chunk Locking (never splitting atomic display spans like '₹
 and libass karaoke/pill-box styling backed by static Noto Sans Devanagari fonts.
 """
 import os
-from typing import Any, Dict, List
+import re
+import subprocess
+from typing import Any, Dict, List, Optional, Tuple
 
 from engine.storyboard import SceneDefinition, StoryboardManifest
-from engine.text.devanagari import grapheme_len, normalize_devanagari, wrap_indic_text
+from engine.text.devanagari import grapheme_len, normalize_devanagari, resolve_devanagari_font, wrap_indic_text
+
+_KEYWORD_TOKEN_RE = re.compile(
+    r"(₹\s*[\d,.]+|\$[\d,.]+|\d+(?:\.\d+)?%|\b(?:19|20)\d{2}\b|\b[A-Z]{2,6}\b|"
+    r"UPI|NPCI|RBI|SBI|CJI|Supreme|Court|Claude|YouTube|GitHub|Google|ISRO|NASA|Cr|Lakh)",
+    flags=re.IGNORECASE,
+)
+
+
+def is_keyword_token(token: str, extra_entities: Optional[List[str]] = None) -> bool:
+    """Return True if word/span is a key entity, acronym, or number (Cyan #00D7F0 highlight)."""
+    t = (token or "").strip()
+    if not t:
+        return False
+    if _KEYWORD_TOKEN_RE.search(t):
+        return True
+    if extra_entities:
+        low = t.lower()
+        for ent in extra_entities:
+            for part in str(ent).lower().split():
+                if len(part) >= 3 and part in low:
+                    return True
+    return False
 
 
 class SubtitleGenerator:
@@ -46,7 +70,8 @@ class SubtitleGenerator:
             tokens = [t for t in clean.split(" ") if t]
             if not tokens:
                 return []
-            usable = max(0.8, scene.duration - 0.3)
+            speech_cap = float(getattr(scene, "speech_end_sec", None) or scene.duration)
+            usable = max(0.8, min(scene.duration, speech_cap) - 0.3)
             per_word = usable / len(tokens)
             timings = [
                 {
@@ -98,16 +123,23 @@ class SubtitleGenerator:
 
     @staticmethod
     def _finalize_chunk(group: List[Dict[str, Any]], scene_duration: float) -> Dict[str, Any]:
-        """Keep each chunk concise (1 line when <=30 graphemes, or clean atomic-span 2 lines)."""
-        raw_phrase = " ".join(normalize_devanagari(str(w["text"])) for w in group)
-        if grapheme_len(raw_phrase) <= 32:
+        """Keep each chunk concise & visually balanced across <=2 lines (`wrap2` style)."""
+        words_txt = [normalize_devanagari(str(w["text"])) for w in group]
+        raw_phrase = " ".join(words_txt)
+        if grapheme_len(raw_phrase) <= 30 or len(words_txt) <= 2:
             wrapped_lines = [raw_phrase]
         else:
-            # Atomic span-level wrapping so no span like '₹500 Cr' or 'Supreme Court' ever splits
-            mid = max(1, len(group) // 2)
-            l1 = " ".join(normalize_devanagari(str(w["text"])) for w in group[:mid])
-            l2 = " ".join(normalize_devanagari(str(w["text"])) for w in group[mid:])
-            wrapped_lines = [l for l in (l1, l2) if l]
+            # Find split minimizing character-length imbalance between line 1 and line 2
+            best_score = 10**9
+            best_pair = (" ".join(words_txt[:len(words_txt) // 2]), " ".join(words_txt[len(words_txt) // 2:]))
+            for split_i in range(1, len(words_txt)):
+                a = " ".join(words_txt[:split_i])
+                b = " ".join(words_txt[split_i:])
+                diff = abs(grapheme_len(a) - grapheme_len(b))
+                if diff < best_score:
+                    best_score = diff
+                    best_pair = (a, b)
+            wrapped_lines = [l for l in best_pair if l]
 
         return {
             "start": float(group[0]["start"]),
@@ -188,21 +220,29 @@ class SubtitleGenerator:
 
     @classmethod
     def _format_chunk_dialogue(
-        cls, start_abs: float, end_abs: float, chunk: Dict[str, Any], style_mode: str
+        cls,
+        start_abs: float,
+        end_abs: float,
+        chunk: Dict[str, Any],
+        style_mode: str,
+        entities: Optional[List[str]] = None,
     ) -> str:
-        """Format chunk dialogue event while keeping atomic spans unbroken."""
+        """Format chunk dialogue event while keeping atomic spans unbroken & highlighting keywords Cyan."""
         start_s = cls.format_timestamp_ass(start_abs)
         end_s = cls.format_timestamp_ass(max(start_abs + 0.25, end_abs))
 
-        if style_mode == "ass_karaoke" and chunk.get("words"):
+        if style_mode in ("ass_karaoke", "glow_karaoke") and chunk.get("words"):
             parts: List[str] = []
             words = chunk["words"]
             total_graphemes = sum(grapheme_len(str(w["text"])) for w in words)
-            break_after = len(words) // 2 if (total_graphemes > 32 and len(words) >= 4) else -1
+            break_after = len(words) // 2 - 1 if (total_graphemes > 30 and len(words) >= 4) else -1
             for w_idx, w in enumerate(words):
                 dur_cs = max(12, int(round((float(w["end"]) - float(w["start"])) * 100)))
                 word_txt = normalize_devanagari(str(w["text"])).replace("{", "").replace("}", "")
-                parts.append(f"{{\\kf{dur_cs}}}{word_txt}")
+                if is_keyword_token(word_txt, entities):
+                    parts.append(f"{{\\kf{dur_cs}\\1c&H00F0D700&}}{word_txt}{{\\1c&H0000D7FF&}}")
+                else:
+                    parts.append(f"{{\\kf{dur_cs}}}{word_txt}")
                 if w_idx == break_after:
                     parts.append("\\N")
                 elif w_idx < len(words) - 1:
@@ -229,6 +269,7 @@ class SubtitleGenerator:
         current_time = 0.0
         for scene in manifest.scenes:
             chunks = cls._scene_chunks(scene, words_per_chunk=5)
+            ents = getattr(scene, "entities_spoken", None)
             for ch in chunks:
                 lines.append(
                     cls._format_chunk_dialogue(
@@ -236,6 +277,7 @@ class SubtitleGenerator:
                         current_time + ch["end"],
                         ch,
                         style_mode,
+                        entities=ents,
                     )
                 )
             current_time += scene.duration
@@ -257,9 +299,201 @@ class SubtitleGenerator:
         """Create standalone 0-indexed ASS subtitle file for single scene chunk rendering."""
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
         lines = [cls._build_ass_header(width, height, language, style_mode)]
+        ents = getattr(scene, "entities_spoken", None)
         for ch in cls._scene_chunks(scene, words_per_chunk=5):
-            lines.append(cls._format_chunk_dialogue(ch["start"], ch["end"], ch, style_mode))
+            lines.append(cls._format_chunk_dialogue(ch["start"], ch["end"], ch, style_mode, entities=ents))
 
         with open(output_path, "w", encoding="utf-8-sig") as f:
             f.write("\n".join(lines) + "\n")
         return output_path
+
+    @classmethod
+    def render_glow_subtitled_scene(
+        cls,
+        scene: SceneDefinition,
+        video_path: str,
+        audio_path: Optional[str],
+        output_path: str,
+        width: int = 1920,
+        height: int = 1080,
+        fps: int = 25,
+        language: str = "hi",
+        crf: int = 22,
+        encoder: str = "libx264",
+    ) -> bool:
+        """Render studio Gaussian-glow Pillow+Raqm subtitles (`upi_documentary_render.py` style)
+        directly over `video_path` via compact RGBA rawvideo strip piped to FFmpeg.
+        Subtitles automatically vanish during any trailing silent gap past `speech_end_sec`.
+        """
+        try:
+            from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
+        except ImportError:
+            return False
+
+        chunks = cls._scene_chunks(scene, words_per_chunk=5)
+        if not chunks:
+            return False
+
+        font_path = resolve_devanagari_font("Baloo2-Bold.ttf") or resolve_devanagari_font("Khand-Bold.ttf")
+        if not font_path:
+            return False
+        kw_raqm = {"layout_engine": ImageFont.Layout.RAQM} if features.check("raqm") else {}
+        lang_tag = "hi" if language == "hi" else "en"
+        entities = getattr(scene, "entities_spoken", None) or []
+
+        band_h = max(180, int(height * 0.24))
+        band_y = height - band_h - max(18, int(height * 0.02))
+        base_size = max(36, int(height * 0.044))
+        max_line_w = int(width * 0.78)
+
+        font_cache: Dict[int, Any] = {}
+
+        def _get_f(sz: int):
+            if sz not in font_cache:
+                font_cache[sz] = ImageFont.truetype(font_path, sz, **kw_raqm)
+            return font_cache[sz]
+
+        def _text_w(font_obj, txt: str) -> float:
+            try:
+                return float(font_obj.getlength(txt, language=lang_tag))
+            except TypeError:
+                return float(font_obj.getlength(txt))
+
+        def _lerp_rgb(c1: Tuple[int, int, int], c2: Tuple[int, int, int], k: float) -> Tuple[int, int, int]:
+            k = max(0.0, min(1.0, k))
+            return (int(c1[0] + (c2[0] - c1[0]) * k), int(c1[1] + (c2[1] - c1[1]) * k), int(c1[2] + (c2[2] - c1[2]) * k))
+
+        # Precompute word x/y layout per chunk (just like layout(ci) in upi_documentary_render.py)
+        chunk_layouts: List[Tuple[int, List[Tuple[List[Tuple[Dict[str, Any], float, bool]], float, float, float]]]] = []
+        for ch in chunks:
+            words = ch.get("words") or []
+            if not words:
+                txt_lns = ch.get("lines") or []
+                words = [{"text": tok, "start": ch["start"], "end": ch["end"]} for tok in " ".join(txt_lns).split()]
+            n_lines = len(ch.get("lines", [])) if len(ch.get("lines", [])) > 1 and len(words) >= 3 else 1
+            if n_lines == 2:
+                mid = max(1, len(words) // 2)
+                line_groups = [words[:mid], words[mid:]]
+            else:
+                line_groups = [words]
+
+            sz = base_size
+            while sz > 28:
+                f = _get_f(sz)
+                if max(_text_w(f, " ".join(str(w["text"]) for w in ln)) for ln in line_groups) <= max_line_w:
+                    break
+                sz -= 2
+            f = _get_f(sz)
+            pitch = int(sz * 1.48)
+            placed_lines = []
+            for l_i, ln in enumerate(line_groups):
+                full_str = " ".join(str(w["text"]) for w in ln)
+                lw = _text_w(f, full_str)
+                x0 = (width - lw) * 0.5
+                yb = band_h - 32 - (len(line_groups) - 1 - l_i) * pitch
+                items = []
+                for wi, w in enumerate(ln):
+                    prefix = " ".join(str(x["text"]) for x in ln[:wi]) + (" " if wi else "")
+                    wx = x0 + _text_w(f, prefix)
+                    is_kw = is_keyword_token(str(w["text"]), entities)
+                    items.append((w, wx, is_kw))
+                placed_lines.append((items, x0, lw, float(yb)))
+            chunk_layouts.append((sz, placed_lines))
+
+        YEL, CYAN, WHT, GRY = (255, 210, 50), (0, 215, 240), (255, 255, 255), (145, 155, 175)
+        empty_band = b"\x00" * (width * band_h * 4)
+        total_frames = max(1, int(round(scene.duration * fps)))
+
+        cmd = [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", video_path,
+        ]
+        if audio_path and os.path.exists(audio_path):
+            cmd.extend(["-i", audio_path])
+            a_map = ["-map", "1:a:0"]
+        else:
+            cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"])
+            a_map = ["-map", "1:a:0"]
+
+        sub_idx = 2
+        cmd.extend([
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{band_h}", "-r", str(fps), "-i", "-",
+            "-filter_complex", f"[0:v][{sub_idx}:v]overlay=0:{band_y}:shortest=1,format=yuv420p[vout]",
+            "-map", "[vout]", *a_map,
+        ])
+        if encoder == "h264_nvenc":
+            cmd.extend(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", str(crf), "-pix_fmt", "yuv420p"])
+        else:
+            cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", str(crf), "-pix_fmt", "yuv420p"])
+        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2", "-t", f"{scene.duration:.3f}", output_path])
+
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            for f_i in range(total_frames):
+                t = f_i / float(fps)
+                ci = next((idx for idx, c in enumerate(chunks) if c["start"] <= t < c["end"]), None)
+                if ci is None:
+                    proc.stdin.write(empty_band)
+                    continue
+
+                ch = chunks[ci]
+                sz, placed = chunk_layouts[ci]
+                f = _get_f(sz)
+                ca = min(1.0, max(0.0, (t - ch["start"]) / 0.08), max(0.0, (ch["end"] - t) / 0.08))
+                if ca <= 0.02:
+                    proc.stdin.write(empty_band)
+                    continue
+
+                band_img = Image.new("RGBA", (width, band_h), (0, 0, 0, 0))
+                d = ImageDraw.Draw(band_img)
+                for items, x0, lw, yb in placed:
+                    d.rounded_rectangle(
+                        (int(x0 - 22), int(yb - sz * 1.05), int(x0 + lw + 22), int(yb + sz * 0.42)),
+                        radius=14,
+                        fill=(8, 13, 28, int(155 * ca)),
+                    )
+
+                glow_img = Image.new("RGBA", (width, band_h), (0, 0, 0, 0))
+                gd = ImageDraw.Draw(glow_img)
+                has_glow = False
+                for items, x0, lw, yb in placed:
+                    for w, wx, is_kw in items:
+                        hot = CYAN if is_kw else YEL
+                        ws, we = float(w["start"]), float(w["end"])
+                        g = 1.0 if ws <= t <= we else (min(1.0, (t - ws + 0.05) / 0.05) if ws - 0.05 <= t < ws else max(0.0, 1.0 - (t - we) / 0.10))
+                        if g > 0.02:
+                            gd.text((wx, yb), str(w["text"]), font=f, fill=hot + (int(165 * g * ca),), anchor="ls")
+                            has_glow = True
+                if has_glow:
+                    band_img = Image.alpha_composite(band_img, glow_img.filter(ImageFilter.GaussianBlur(8)))
+                    d = ImageDraw.Draw(band_img)
+
+                for items, x0, lw, yb in placed:
+                    for w, wx, is_kw in items:
+                        hot = CYAN if is_kw else YEL
+                        ws, we = float(w["start"]), float(w["end"])
+                        if t < ws:
+                            col = GRY
+                        elif t < ws + 0.07:
+                            col = _lerp_rgb(GRY, hot, (t - ws) / 0.07)
+                        elif t <= we:
+                            col = hot
+                        else:
+                            col = _lerp_rgb(hot, WHT, (t - we) / 0.24)
+                        txt_w = str(w["text"])
+                        d.text((wx + 2, yb + 3), txt_w, font=f, fill=(0, 0, 0, int(130 * ca)), anchor="ls")
+                        d.text((wx, yb), txt_w, font=f, fill=col + (int(255 * ca),), anchor="ls", stroke_width=2, stroke_fill=(4, 10, 24, int(255 * ca)))
+
+                proc.stdin.write(band_img.tobytes())
+
+            proc.stdin.close()
+            _, stderr_b = proc.communicate(timeout=240)
+            return proc.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 5000
+        except Exception:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            proc.kill()
+            return False

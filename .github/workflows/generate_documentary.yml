@@ -61,6 +61,9 @@ on:
           - sarvam
           - cartesia
           - elevenlabs
+          - indicf5
+          - indic_parler
+          - qwen3_tts
           - piper
           - edge
       llm_mode:
@@ -70,11 +73,26 @@ on:
         type: choice
         options:
           - auto
+          - local_gemma3
           - gemini
           - groq
           - deterministic
       preview_only:
         description: 'Render 3-beat Hook preview only?'
+        required: false
+        default: false
+        type: boolean
+      script_only:
+        description: 'Stop after Script generation (export voiceover_script.txt)?'
+        required: false
+        default: false
+        type: boolean
+      voice_audio:
+        description: 'External narration audio path (.mp3/.wav) for auto-cut & gap-sync'
+        required: false
+        default: ''
+      no_xfade:
+        description: 'Skip xfade transitions (use fast stream-copy concat)?'
         required: false
         default: false
         type: boolean
@@ -145,6 +163,15 @@ jobs:
           if [ "${{ github.event.inputs.preview_only }}" = "true" ]; then
             EXTRA_FLAGS="$EXTRA_FLAGS --preview-only"
           fi
+          if [ "${{ github.event.inputs.script_only }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --script-only"
+          fi
+          if [ -n "${{ github.event.inputs.voice_audio }}" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --voice-audio ${{ github.event.inputs.voice_audio }}"
+          fi
+          if [ "${{ github.event.inputs.no_xfade }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --no-xfade"
+          fi
           PYTHONPATH=. python3 -m engine.pipeline \
             --topic "${{ github.event.inputs.topic }}" \
             --language "${{ github.event.inputs.language }}" \
@@ -173,7 +200,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="doc-run-${{ github.run_number }}"
-          gh release create "$TAG" output/documentary.mp4 output/thumbnail.jpg .workspace/qc_report.json .workspace/youtube_chapters.txt .workspace/youtube_package.json \
+          RELEASE_FILES="output/documentary.mp4 output/thumbnail.jpg"
+          [ -f .workspace/qc_report.json ]        && RELEASE_FILES="$RELEASE_FILES .workspace/qc_report.json"
+          [ -f .workspace/youtube_chapters.txt ]  && RELEASE_FILES="$RELEASE_FILES .workspace/youtube_chapters.txt"
+          [ -f .workspace/youtube_package.json ]  && RELEASE_FILES="$RELEASE_FILES .workspace/youtube_package.json"
+          gh release create "$TAG" $RELEASE_FILES \
             --title "Documentary #${{ github.run_number }}: ${{ github.event.inputs.topic }}" \
             --notes "Automated mobile-friendly 1-tap download (bypasses Git 100 MB limit)."
 
@@ -197,11 +228,14 @@ jobs:
 
       - name: 🏆 Job Completion Summary
         run: |
-          echo "### 🎬 AI Documentary Generation Complete (v3.0)!" >> $GITHUB_STEP_SUMMARY
+          echo "### 🎬 AI Documentary Generation Complete (v4.0)!" >> $GITHUB_STEP_SUMMARY
           echo "- **Topic:** ${{ github.event.inputs.topic }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Style:** ${{ github.event.inputs.style }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Subtitle Style:** ${{ github.event.inputs.subtitle_style || 'ass_karaoke' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Voice Engine:** ${{ github.event.inputs.voice_engine || 'auto' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Language:** ${{ github.event.inputs.language }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Resolution:** ${{ github.event.inputs.resolution }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Script-Only Mode:** ${{ github.event.inputs.script_only || 'false' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **XFade Transitions:** ${{ github.event.inputs.no_xfade == 'true' && 'disabled' || 'enabled' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **File Size:** $(du -sh output/documentary.mp4 | cut -f1)" >> $GITHUB_STEP_SUMMARY
           echo "- **Release / Artifact:** https://github.com/${{ github.repository }}/releases/tag/doc-run-${{ github.run_number }}" >> $GITHUB_STEP_SUMMARY

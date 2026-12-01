@@ -1,0 +1,41 @@
+name: 🤖 Telegram Zero-Touch Poller (@aivideoenginebot)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  poll-telegram-commands:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 📲 Poll Telegram & Dispatch Cloud Pipelines
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
+          APINEX_API_KEYS: ${{ secrets.APINEX_API_KEYS }}
+          GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
+          CEREBRAS_API_KEYS: ${{ secrets.CEREBRAS_API_KEYS }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_IDS" ]; then
+            echo "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_IDS secret not set yet; skipping cleanly."
+            exit 0
+          fi
+          PYTHONPATH=. python3 scripts/telegram_bot.py --once --repo "${{ github.repository }}"

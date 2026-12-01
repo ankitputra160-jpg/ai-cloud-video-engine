@@ -85,7 +85,8 @@ def animate_image_to_video(
     total_frames = max(25, int(round(dur * fps)))
     img_w, img_h = _probe_image_dims(image_path)
     aspect = (img_w / img_h) if img_h > 0 else 1.77
-    is_portrait_or_square = aspect < 1.30
+    is_portrait_output = height > width
+    is_portrait_or_square = (aspect < 1.30) and not is_portrait_output
 
     badge_ass_path = output_path + ".badge.ass"
     badge_vf = ""
@@ -114,28 +115,40 @@ def animate_image_to_video(
             "-loop", "1", "-t", f"{dur:.3f}", "-i", image_path,
             "-filter_complex", filter_complex,
             "-map", "[vout]",
-            f"-t", f"{dur:.3f}",
-            f"-c:v", "libx264", "-preset", "ultrafast", "-crf", "22",
+            "-t", f"{dur:.3f}",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22",
             "-pix_fmt", "yuv420p", "-color_range", "tv",
             output_path,
         ]
     else:
         scale_w = min(3840, width * 2)
-        scale_h = min(2160, height * 2)
+        scale_h = min(3840 if is_portrait_output else 2160, height * 2)
+        cam = (camera or "push_in").strip().lower()
 
-        if camera == "pull_out":
+        if cam in ("pull_out", "zoom_out"):
             z_expr = f"max(1.0,1.08-0.08*(on/{total_frames}))"
             x_expr = "iw/2-(iw/zoom/2)"
             y_expr = "ih/2-(ih/zoom/2)"
-        elif camera == "pan_left":
+        elif cam == "pan_left":
             z_expr = "1.08"
             x_expr = f"(iw-iw/zoom)*(1-on/{total_frames})"
             y_expr = "ih/2-(ih/zoom/2)"
-        elif camera == "pan_right":
+        elif cam == "pan_right":
             z_expr = "1.08"
             x_expr = f"(iw-iw/zoom)*(on/{total_frames})"
             y_expr = "ih/2-(ih/zoom/2)"
+        elif cam == "shake":
+            # Subtle handheld documentary tremor (~3-4px oscillation) at 1.07x crop margin
+            z_expr = "1.07"
+            x_expr = "iw/2-(iw/zoom/2)+6*sin(on*1.3)"
+            y_expr = "ih/2-(ih/zoom/2)+5*cos(on*1.7)"
+        elif cam == "static_focus":
+            # Ultra-gentle 2% lock-in for heavy quote/data focus scenes
+            z_expr = f"min(1.02,1+0.02*(on/{total_frames}))"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = "ih/2-(ih/zoom/2)"
         else:
+            # push_in / zoom_in
             z_expr = f"min(1.08,1+0.08*(on/{total_frames}))"
             x_expr = "iw/2-(iw/zoom/2)"
             y_expr = "ih/2-(ih/zoom/2)"

@@ -20,6 +20,12 @@ SUPPORTED_STYLES: Tuple[str, ...] = (
 )
 
 SUPPORTED_SUBTITLE_STYLES: Tuple[str, ...] = (
+    "auto",
+    "karaoke_word_highlight",
+    "cinematic_clean_box",
+    "bold_impact_pop",
+    "yellow_documentary_classic",
+    "minimal_lower_third",
     "ass_karaoke",
     "glow_karaoke",
     "pill_box",
@@ -28,6 +34,7 @@ SUPPORTED_SUBTITLE_STYLES: Tuple[str, ...] = (
 
 SUPPORTED_VOICE_ENGINES: Tuple[str, ...] = (
     "auto",
+    "voicestudio",
     "fish",
     "sarvam",
     "cartesia",
@@ -42,9 +49,13 @@ SUPPORTED_VOICE_ENGINES: Tuple[str, ...] = (
 
 SUPPORTED_LLM_MODES: Tuple[str, ...] = (
     "auto",
+    "openai",
+    "apinex",
+    "github_models",
     "local_gemma3",
     "gemini",
     "groq",
+    "cerebras",
     "deterministic",
 )
 
@@ -63,7 +74,30 @@ PROFILES: Dict[str, ResolutionProfile] = {
     "1080p": ResolutionProfile(name="1080p", width=1920, height=1080, video_bitrate="6M", crf=22, fps=25),
     "4k": ResolutionProfile(name="4k", width=3840, height=2160, video_bitrate="20M", crf=20, fps=25),
     "720p": ResolutionProfile(name="720p", width=1280, height=720, video_bitrate="3M", crf=24, fps=25),
+    "shorts": ResolutionProfile(name="shorts", width=1080, height=1920, video_bitrate="6M", crf=22, fps=25),
 }
+
+
+def load_dotenv_file(env_path: str = ".env") -> int:
+    """Load key=value pairs from local .env without overwriting existing OS environment vars."""
+    if not os.path.exists(env_path):
+        return 0
+    loaded = 0
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+                    loaded += 1
+    except OSError:
+        return loaded
+    return loaded
 
 VOICE_CONFIGS: Dict[str, Dict[str, Any]] = {
     "en": {
@@ -118,11 +152,17 @@ class PipelineConfig:
     thumbnail_path: Optional[str] = None
 
     # API Keys & Tokens loaded safely from environment (all optional)
+    openai_api_keys: Optional[str] = field(default=None)
+    openai_base_url: str = "https://api.openai.com/v1"
+    apinex_api_keys: Optional[str] = field(default=None)
+    apinex_base_url: str = "https://apinex.bond/v1"
+    github_token: Optional[str] = field(default=None)
     pexels_api_key: Optional[str] = field(default=None)
     pixabay_api_key: Optional[str] = field(default=None)
     nasa_api_key: Optional[str] = field(default=None)
     gemini_api_key: Optional[str] = field(default=None)
     groq_api_key: Optional[str] = field(default=None)
+    cerebras_api_keys: Optional[str] = field(default=None)
     hf_token: Optional[str] = field(default=None)
     sarvam_api_key: Optional[str] = field(default=None)
     sarvam_speaker: Optional[str] = field(default=None)
@@ -131,8 +171,12 @@ class PipelineConfig:
     cartesia_api_key: Optional[str] = field(default=None)
     cartesia_voice_id: Optional[str] = field(default=None)
     elevenlabs_api_key: Optional[str] = field(default=None)
+    voicestudio_api_url: Optional[str] = field(default=None)
     omnivoice_device: str = "auto"  # "auto", "cuda", "mps", "cpu"
     omnivoice_dtype: str = "auto"   # "auto" → float16 on GPU, float32 on CPU
+    auto_cleanup: bool = True
+    telegram_bot_token: Optional[str] = field(default=None)
+    telegram_chat_ids: Optional[str] = field(default=None)
 
     # Network & Retry limits
     http_timeout: int = 15
@@ -150,7 +194,9 @@ class PipelineConfig:
         if self.language not in ("en", "hi"):
             self.language = "en"
 
-        self.resolution = self.resolution.lower()
+        self.resolution = (self.resolution or "1080p").lower()
+        if self.resolution in ("9:16", "vertical", "reel", "reels", "short"):
+            self.resolution = "shorts"
         if self.resolution not in PROFILES:
             self.resolution = "1080p"
 
@@ -166,11 +212,21 @@ class PipelineConfig:
             self.llm_mode = "auto"
 
         env_map = (
+            ("openai_api_keys", "OPENAI_API_KEYS"),
+            ("openai_api_keys", "OPENAI_API_KEY"),
+            ("apinex_api_keys", "APINEX_API_KEYS"),
+            ("apinex_api_keys", "APINEX_API_KEY"),
+            ("github_token", "GITHUB_TOKEN"),
+            ("github_token", "GH_MODELS_TOKEN"),
             ("pexels_api_key", "PEXELS_API_KEY"),
             ("pixabay_api_key", "PIXABAY_API_KEY"),
             ("nasa_api_key", "NASA_API_KEY"),
+            ("gemini_api_key", "GEMINI_API_KEYS"),
             ("gemini_api_key", "GEMINI_API_KEY"),
+            ("groq_api_key", "GROQ_API_KEYS"),
             ("groq_api_key", "GROQ_API_KEY"),
+            ("cerebras_api_keys", "CEREBRAS_API_KEYS"),
+            ("cerebras_api_keys", "CEREBRAS_API_KEY"),
             ("hf_token", "HF_TOKEN"),
             ("sarvam_api_key", "SARVAM_API_KEY"),
             ("sarvam_speaker", "SARVAM_SPEAKER"),
@@ -180,10 +236,20 @@ class PipelineConfig:
             ("cartesia_voice_id", "CARTESIA_VOICE_ID"),
             ("elevenlabs_api_key", "ELEVENLABS_API_KEY"),
             ("elevenlabs_voice_id", "ELEVENLABS_VOICE_ID"),
+            ("voicestudio_api_url", "VOICESTUDIO_API_URL"),
+            ("telegram_bot_token", "TELEGRAM_BOT_TOKEN"),
+            ("telegram_chat_ids", "TELEGRAM_CHAT_IDS"),
         )
         for attr_name, env_key in env_map:
             if not getattr(self, attr_name, None):
                 setattr(self, attr_name, os.environ.get(env_key, "").strip() or None)
+
+        env_openai_url = os.environ.get("OPENAI_BASE_URL", "").strip()
+        if env_openai_url:
+            self.openai_base_url = env_openai_url
+        env_apinex_url = os.environ.get("APINEX_BASE_URL", "").strip()
+        if env_apinex_url:
+            self.apinex_base_url = env_apinex_url
 
         if not self.thumbnail_path:
             base_no_ext = os.path.splitext(self.output_path)[0]

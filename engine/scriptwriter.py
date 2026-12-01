@@ -172,6 +172,12 @@ class ScriptWriter:
         hf_token: Optional[str] = None,
         llm_mode: str = "auto",
         llm_client: Optional[UnifiedLLMClient] = None,
+        openai_api_keys: Optional[str] = None,
+        openai_base_url: Optional[str] = None,
+        apinex_api_keys: Optional[str] = None,
+        apinex_base_url: Optional[str] = None,
+        github_token: Optional[str] = None,
+        cerebras_api_keys: Optional[str] = None,
     ):
         self.language = language
         self.words_per_sec = words_per_minute / 60.0
@@ -180,8 +186,14 @@ class ScriptWriter:
         self.groq_api_key = groq_api_key or os.environ.get("GROQ_API_KEY", "").strip() or None
         self.llm = llm_client or UnifiedLLMClient(
             llm_mode=llm_mode,
+            openai_api_keys=openai_api_keys,
+            openai_base_url=openai_base_url,
+            apinex_api_keys=apinex_api_keys,
+            apinex_base_url=apinex_base_url,
+            github_token=github_token,
             gemini_api_key=self.gemini_api_key,
             groq_api_key=self.groq_api_key,
+            cerebras_api_keys=cerebras_api_keys,
             hf_token=hf_token,
         )
 

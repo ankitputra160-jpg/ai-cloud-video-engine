@@ -83,10 +83,11 @@ class ResearchDossier:
 
 
 class ResearchEngine:
-    def __init__(self, timeout: int = 12, language: str = "en"):
+    def __init__(self, timeout: int = 12, language: str = "en", llm_client: Optional[Any] = None):
         self.timeout = timeout
         self.language = language
         self.wiki_host = "hi.wikipedia.org" if language == "hi" else "en.wikipedia.org"
+        self.llm_client = llm_client
 
     def _http_get_json(self, url: str) -> Optional[Dict[str, Any]]:
         headers = {
@@ -406,12 +407,30 @@ class ResearchEngine:
         entities = self._extract_entities(entity_source, en_title if en_match else best_title)
         quotes = self._extract_quotes(full_clean + "\n" + (en_article["full_text"] if en_article else ""), best_title)
 
+        # Optional cloud LLM synthesis & fact enrichment (fast tier: OpenAI/ApiNex/GitHub Models)
+        summary_out = summary_clean or normalize_devanagari(full_clean[:400])
+        facts_out = [normalize_devanagari(f) for f in facts[:36]]
+        if self.llm_client and getattr(self.llm_client, "is_llm_available", lambda: False)():
+            enriched = self._enrich_research_with_llm(topic, facts_out, news_items, summary_out)
+            if enriched:
+                if enriched.get("summary"):
+                    summary_out = normalize_devanagari(str(enriched["summary"]).strip())
+                extra_facts = [
+                    normalize_devanagari(str(x).strip())
+                    for x in (enriched.get("key_facts") or [])
+                    if isinstance(x, str) and len(x.strip()) > 20
+                ]
+                for ef in extra_facts:
+                    if ef not in facts_out:
+                        facts_out.insert(0, ef)
+                facts_out = facts_out[:36]
+
         return ResearchDossier(
             topic=topic,
             title=normalize_devanagari(best_title),
             english_title=en_title,
-            summary=summary_clean or normalize_devanagari(full_clean[:400]),
-            key_facts=[normalize_devanagari(f) for f in facts[:36]],
+            summary=summary_out,
+            key_facts=facts_out,
             timeline=timeline,
             entities=entities,
             sections=sections,
@@ -420,6 +439,74 @@ class ResearchEngine:
             sources=sources or [f"https://{active_host}/wiki/{urllib.parse.quote(best_title.replace(' ', '_'))}"],
             confidence=0.92 if article["has_data"] else 0.72,
         )
+
+    def _enrich_research_with_llm(
+        self,
+        topic: str,
+        facts: List[str],
+        news_items: List[Dict[str, str]],
+        current_summary: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Distill crisp documentary facts and summary in target language via fast cloud LLM."""
+        try:
+            news_lines = "\n".join(
+                f"- {ni.get('headline', '')} ({ni.get('source', '')}, {ni.get('date', '')})"
+                for ni in news_items[:6]
+            )
+            fact_lines = "\n".join(f"- {f}" for f in facts[:15])
+            lang_label = "Hindi (natural Hinglish/Devanagari)" if self.language == "hi" else "English"
+            prompt = (
+                f"Topic: {topic}\nTarget Language: {lang_label}\n"
+                f"Existing Summary: {current_summary[:500]}\n"
+                f"News Headlines:\n{news_lines or 'None'}\n"
+                f"Extracted Facts:\n{fact_lines}\n\n"
+                "Return JSON strictly with:\n"
+                '{"summary": "<2-3 crisp factual sentences>", "key_facts": ["<fact 1>", "<fact 2>", "<fact 3>", "<fact 4>", "<fact 5>"]}\n'
+                "Keep only grounded facts present above; include concrete numbers/dates where verified."
+            )
+            return self.llm_client.generate_json(
+                prompt=prompt,
+                system_prompt="You are a documentary fact researcher. Never invent dates or statistics. Output strict JSON only.",
+                temperature=0.3,
+                max_tokens=1200,
+                task_tier="fast",
+            )
+        except Exception as e:
+            logger.debug(f"Cloud LLM research enrichment skipped cleanly: {e}")
+            return None
+
+    def discover_trending_topic(self, category: str = "") -> str:
+        """Fetch live trending India/World news headlines and select one gripping documentary topic."""
+        query = category.strip() or ("India trending news investigation technology finance" if self.language == "en" else "भारत बड़ी खबर टेक फ्रॉड जांच")
+        news_items = self._fetch_rss_news(query, max_items=10)
+        if not news_items:
+            news_items = self._fetch_rss_news("India latest major news", max_items=8)
+        headlines = [ni.get("headline", "").strip() for ni in news_items if ni.get("headline")]
+
+        if headlines and self.llm_client and getattr(self.llm_client, "is_llm_available", lambda: False)():
+            try:
+                bullet_list = "\n".join(f"- {h}" for h in headlines[:8])
+                lang_label = "Hindi" if self.language == "hi" else "English"
+                res = self.llm_client.generate_json(
+                    prompt=(
+                        f"Select the single most compelling documentary video topic from today's headlines below.\n"
+                        f"Output language for topic title: {lang_label}\nHeadlines:\n{bullet_list}\n\n"
+                        'Return strict JSON: {"topic": "<concise 5-10 word documentary title>"}'
+                    ),
+                    system_prompt="You are a viral documentary producer. Output strict JSON only.",
+                    temperature=0.4,
+                    max_tokens=200,
+                    task_tier="fast",
+                )
+                if isinstance(res, dict) and res.get("topic"):
+                    return str(res["topic"]).strip()[:140]
+            except Exception as e:
+                logger.debug(f"Trending LLM topic distill skipped: {e}")
+
+        if headlines:
+            raw = headlines[0].split(" - ")[0].strip()
+            return raw[:140] or "AI Deepfake Scams in India"
+        return "AI Voice Cloning Scams in India" if self.language == "en" else "भारत में AI वॉइस स्कैम का पूरा सच"
 
     def _extract_facts(self, text: str, fallback_topic: str) -> List[str]:
         """Extract factual sentences containing dates, numbers, or milestones (supports Hindi danda ।)."""

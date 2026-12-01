@@ -87,6 +87,8 @@ class VoiceEngine:
         self._cloned_cartesia_voice_id: Optional[str] = None
         self._omnivoice_model = None
         self._omnivoice_checked = False
+        self._voicestudio_checked = False
+        self._voicestudio_reachable = False
 
     def _has_cuda_gpu(self) -> bool:
         try:
@@ -874,6 +876,122 @@ class VoiceEngine:
             logger.debug(f"ElevenLabs TTS skipped: {e}")
         return False
 
+    def _voicestudio_base_url(self) -> str:
+        raw = getattr(self.config, "voicestudio_api_url", None) or os.environ.get("VOICESTUDIO_API_URL", "").strip()
+        return (raw or "http://localhost:3900").rstrip("/")
+
+    def _check_voicestudio_reachable(self) -> bool:
+        """Fast 1.5s TCP/HTTP probe so CI/cloud runs never block when VoiceStudio is offline."""
+        if self._voicestudio_checked:
+            return self._voicestudio_reachable
+        self._voicestudio_checked = True
+        import urllib.parse
+        import socket
+        base = self._voicestudio_base_url()
+        parsed = urllib.parse.urlparse(base)
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            return False
+        try:
+            with socket.create_connection((host, port), timeout=1.5):
+                self._voicestudio_reachable = True
+                logger.info(f"VoiceStudio server detected at {base} ✅")
+                return True
+        except Exception:
+            logger.info(f"VoiceStudio unavailable at {base}; auto-switching cleanly to neural fallback (edge-tts).")
+            self._voicestudio_reachable = False
+            return False
+
+    def _generate_voicestudio_speech(
+        self,
+        text: str,
+        out_wav: str,
+        emotion: str = "neutral",
+        ref_audio_path: Optional[str] = None,
+    ) -> bool:
+        """Synthesize speech via debpalash/VoiceStudio REST or Gradio API (`VOICESTUDIO_API_URL`),
+        returning False cleanly on timeout/offline so edge-tts fallback runs instantaneously."""
+        if not self._check_voicestudio_reachable():
+            return False
+        base = self._voicestudio_base_url()
+        lang = "hi" if self.config.language == "hi" else "en"
+        payload_variants = [
+            (
+                f"{base}/api/tts",
+                {"text": text, "language": lang, "emotion": emotion, "voice": "default"},
+            ),
+            (
+                f"{base}/tts",
+                {"text": text, "language": lang, "emotion": emotion},
+            ),
+            (
+                f"{base}/v1/audio/speech",
+                {"input": text, "model": "omnivoice", "voice": "alloy", "response_format": "wav"},
+            ),
+        ]
+        if ref_audio_path and os.path.exists(ref_audio_path):
+            try:
+                with open(ref_audio_path, "rb") as rf:
+                    b64_ref = base64.b64encode(rf.read()).decode("ascii")
+                payload_variants[0][1]["reference_audio_base64"] = b64_ref
+            except OSError:
+                pass
+
+        for url, body in payload_variants:
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Accept": "audio/wav, audio/mpeg, application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    ctype = (resp.headers.get("Content-Type") or "").lower()
+                    raw = resp.read()
+                    if "audio" in ctype or raw[:4] == b"RIFF" or raw[:3] == b"ID3":
+                        suffix = ".vs.mp3" if ("mpeg" in ctype or raw[:3] == b"ID3") else ".vs.wav"
+                        if self._save_audio_bytes_to_wav(raw, suffix, out_wav):
+                            return True
+                    else:
+                        data = json.loads(raw.decode("utf-8", errors="replace"))
+                        if isinstance(data, dict):
+                            b64_audio = data.get("audio_base64") or data.get("audio")
+                            if b64_audio:
+                                audio_bytes = base64.b64decode(b64_audio)
+                                if self._save_audio_bytes_to_wav(audio_bytes, ".vs.wav", out_wav):
+                                    return True
+                            audio_url = data.get("audio_url") or data.get("url")
+                            if audio_url:
+                                full_u = audio_url if audio_url.startswith("http") else f"{base}/{audio_url.lstrip('/')}"
+                                with urllib.request.urlopen(full_u, timeout=15) as aresp:
+                                    if self._save_audio_bytes_to_wav(aresp.read(), ".vs.wav", out_wav):
+                                        return True
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 405):
+                    continue
+                logger.debug(f"VoiceStudio {url} HTTP {e.code}")
+            except Exception as e:
+                logger.debug(f"VoiceStudio {url} skipped: {e}")
+
+        # Optional Gradio /api/predict fallback
+        try:
+            gradio_req = urllib.request.Request(
+                f"{base}/api/predict",
+                data=json.dumps({"data": [text, lang, emotion]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(gradio_req, timeout=20) as resp:
+                gdata = json.loads(resp.read().decode("utf-8", errors="replace"))
+                items = gdata.get("data") or []
+                if items and isinstance(items[0], dict) and items[0].get("name"):
+                    file_u = f"{base}/file={items[0]['name']}"
+                    with urllib.request.urlopen(file_u, timeout=15) as fresp:
+                        if self._save_audio_bytes_to_wav(fresp.read(), ".vs.wav", out_wav):
+                            return True
+        except Exception:
+            pass
+        return False
+
     def synthesize_storyboard_narration(
         self, manifest: StoryboardManifest, lock_audio_first: bool = True
     ) -> StoryboardManifest:
@@ -959,12 +1077,15 @@ class VoiceEngine:
                 )
                 r_path = ref_file if (ref_file and os.path.exists(ref_file)) else self._ref_bank.get("neutral", "")
 
-                # Valid Multi-Provider Waterfall (preferred engine first, Edge-TTS hi-IN-MadhurNeural backup before Piper)
-                default_chain = ["fish", "sarvam", "cartesia", "elevenlabs", "omnivoice", "indicf5", "qwen3_tts", "indic_parler", "edge", "piper"]
+                # Valid Multi-Provider Waterfall (VoiceStudio -> APIs -> Local -> Edge-TTS neural backup -> Piper)
+                default_chain = ["voicestudio", "fish", "sarvam", "cartesia", "elevenlabs", "omnivoice", "indicf5", "qwen3_tts", "indic_parler", "edge", "piper"]
                 order = [engine_pref] + [p for p in default_chain if p != engine_pref] if engine_pref in default_chain else default_chain
 
                 for provider in order:
-                    if provider == "fish" and getattr(self.config, "fish_api_key", None):
+                    if provider == "voicestudio":
+                        if self._generate_voicestudio_speech(seg_text, seg_wav, emotion=ref_mood_key, ref_audio_path=r_path):
+                            return True
+                    elif provider == "fish" and getattr(self.config, "fish_api_key", None):
                         if self._generate_fish_speech(seg_text, seg_wav, ref_audio_path=r_path, ref_text=ref_transcript):
                             return True
                     elif provider == "sarvam" and getattr(self.config, "sarvam_api_key", None):

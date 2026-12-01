@@ -59,6 +59,8 @@ class SceneDefinition:
     visual_beats: List[Dict[str, Any]] = field(default_factory=list)
 
     # Asset & Word-Timing tracking populated during Audio-First & Visual stages
+    subtitle_style: str = ""
+    pacing_mode: str = "standard"
     video_asset_path: Optional[str] = None
     voice_asset_path: Optional[str] = None
     sfx_asset_path: Optional[str] = None
@@ -74,6 +76,8 @@ class StoryboardManifest:
     scenes: List[SceneDefinition] = field(default_factory=list)
     style: str = "Documentary"
     thumbnail_hook: str = ""
+    recommended_subtitle_style: str = ""
+    edl_summary: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def total_duration(self) -> float:
@@ -85,6 +89,8 @@ class StoryboardManifest:
             "language": self.language,
             "style": self.style,
             "thumbnail_hook": self.thumbnail_hook,
+            "recommended_subtitle_style": self.recommended_subtitle_style,
+            "edl_summary": self.edl_summary,
             "target_duration": self.target_duration,
             "total_duration": self.total_duration,
             "scene_count": len(self.scenes),
@@ -110,6 +116,8 @@ class StoryboardManifest:
             target_duration=data["target_duration"],
             style=data.get("style", "Documentary"),
             thumbnail_hook=data.get("thumbnail_hook", ""),
+            recommended_subtitle_style=data.get("recommended_subtitle_style", ""),
+            edl_summary=data.get("edl_summary", {}),
             scenes=scenes,
         )
 

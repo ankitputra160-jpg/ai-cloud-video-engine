@@ -205,9 +205,12 @@ class VideoEditor:
             return False
 
         xfade_map = {
+            "cut": "fade",
             "fade": "fade",
             "dissolve": "dissolve",
-            "crossfade": "fade",
+            "crossfade": "dissolve",
+            "flash": "fadewhite",
+            "whip": "smoothleft",
             "wipeleft": "wipeleft",
             "slideup": "slideup",
             "smoothleft": "smoothleft",

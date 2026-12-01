@@ -28,6 +28,7 @@ on:
           - 1080p
           - 4k
           - 720p
+          - shorts
       style:
         description: 'Documentary Tone & Style'
         required: true
@@ -43,9 +44,15 @@ on:
       subtitle_style:
         description: 'Subtitle Styling Preset'
         required: false
-        default: 'ass_karaoke'
+        default: 'auto'
         type: choice
         options:
+          - auto
+          - karaoke_word_highlight
+          - cinematic_clean_box
+          - bold_impact_pop
+          - yellow_documentary_classic
+          - minimal_lower_third
           - ass_karaoke
           - glow_karaoke
           - pill_box
@@ -57,6 +64,7 @@ on:
         type: choice
         options:
           - auto
+          - voicestudio
           - fish
           - sarvam
           - cartesia
@@ -74,9 +82,13 @@ on:
         type: choice
         options:
           - auto
+          - openai
+          - apinex
+          - github_models
           - local_gemma3
           - gemini
           - groq
+          - cerebras
           - deterministic
       preview_only:
         description: 'Render 3-beat Hook preview only?'
@@ -114,6 +126,8 @@ on:
 
 permissions:
   contents: write
+  models: read
+  actions: write
 
 jobs:
   produce-documentary:
@@ -152,12 +166,21 @@ jobs:
 
       - name: 🎥 Execute End-to-End Documentary Pipeline
         env:
+          OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
+          OPENAI_BASE_URL: https://api.openai.com/v1
+          APINEX_API_KEYS: ${{ secrets.APINEX_API_KEYS }}
+          APINEX_BASE_URL: https://apinex.bond/v1
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           NASA_API_KEY: ${{ secrets.NASA_API_KEY }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CEREBRAS_API_KEYS: ${{ secrets.CEREBRAS_API_KEYS }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          VOICESTUDIO_API_URL: ${{ secrets.VOICESTUDIO_API_URL }}
           FISH_API_KEY: ${{ secrets.FISH_API_KEY }}
           FISH_REFERENCE_ID: ${{ secrets.FISH_REFERENCE_ID }}
           SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
@@ -192,7 +215,7 @@ jobs:
             --duration "${{ github.event.inputs.duration }}" \
             --resolution "${{ github.event.inputs.resolution }}" \
             --style "${{ github.event.inputs.style }}" \
-            --subtitle-style "${{ github.event.inputs.subtitle_style || 'ass_karaoke' }}" \
+            --subtitle-style "${{ github.event.inputs.subtitle_style || 'auto' }}" \
             --voice-engine "${{ github.event.inputs.voice_engine || 'auto' }}" \
             --llm-mode "${{ github.event.inputs.llm_mode || 'auto' }}" \
             $EXTRA_FLAGS \
@@ -207,20 +230,26 @@ jobs:
           path: |
             output/documentary.mp4
             output/thumbnail.jpg
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: 🚀 Publish Direct Mobile Download via GitHub Release (Up to 2 GB)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="doc-run-${{ github.run_number }}"
-          RELEASE_FILES="output/documentary.mp4 output/thumbnail.jpg"
-          [ -f .workspace/qc_report.json ]        && RELEASE_FILES="$RELEASE_FILES .workspace/qc_report.json"
-          [ -f .workspace/youtube_chapters.txt ]  && RELEASE_FILES="$RELEASE_FILES .workspace/youtube_chapters.txt"
-          [ -f .workspace/youtube_package.json ]  && RELEASE_FILES="$RELEASE_FILES .workspace/youtube_package.json"
-          gh release create "$TAG" $RELEASE_FILES \
-            --title "Documentary #${{ github.run_number }}: ${{ github.event.inputs.topic }}" \
-            --notes "Automated mobile-friendly 1-tap download (bypasses Git 100 MB limit)."
+          if [ -f output/documentary.mp4 ]; then
+            TAG="doc-run-${{ github.run_number }}"
+            RELEASE_FILES="output/documentary.mp4"
+            [ -f output/thumbnail.jpg ]             && RELEASE_FILES="$RELEASE_FILES output/thumbnail.jpg"
+            [ -f .workspace/qc_report.json ]        && RELEASE_FILES="$RELEASE_FILES .workspace/qc_report.json"
+            [ -f .workspace/edl.json ]              && RELEASE_FILES="$RELEASE_FILES .workspace/edl.json"
+            [ -f .workspace/subtitle_qc.json ]      && RELEASE_FILES="$RELEASE_FILES .workspace/subtitle_qc.json"
+            [ -f .workspace/youtube_chapters.txt ]  && RELEASE_FILES="$RELEASE_FILES .workspace/youtube_chapters.txt"
+            [ -f .workspace/youtube_package.json ]  && RELEASE_FILES="$RELEASE_FILES .workspace/youtube_package.json"
+            gh release create "$TAG" $RELEASE_FILES \
+              --title "Documentary #${{ github.run_number }}: ${{ github.event.inputs.topic }}" \
+              --notes "Automated mobile-friendly 1-tap download (bypasses Git 100 MB limit)."
+          fi
 
       - name: 📊 Upload QC, Script & Production Manifest
         uses: actions/upload-artifact@v4
@@ -228,11 +257,14 @@ jobs:
           name: production-dossier-${{ github.run_number }}
           path: |
             .workspace/qc_report.json
+            .workspace/subtitle_qc.json
+            .workspace/edl.json
             .workspace/fact_sheet.json
             .workspace/script.json
             .workspace/storyboard.json
             .workspace/research_dossier.json
             .workspace/2d_script.md
+            .workspace/voiceover_script.txt
             .workspace/subtitles.srt
             .workspace/subtitles.ass
             .workspace/youtube_chapters.txt
@@ -240,16 +272,32 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: 📲 Notify & Deliver Video to Telegram (@aivideoenginebot)
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
+        run: |
+          PYTHONPATH=. python3 scripts/telegram_bot.py \
+            --deliver \
+            --status "${{ job.status }}" \
+            --topic "${{ github.event.inputs.topic }}" \
+            --video-path "output/documentary.mp4" \
+            --release-url "https://github.com/${{ github.repository }}/releases/tag/doc-run-${{ github.run_number }}" \
+            --run-url "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
       - name: 🏆 Job Completion Summary
         run: |
-          echo "### 🎬 AI Documentary Generation Complete (v4.0)!" >> $GITHUB_STEP_SUMMARY
+          echo "### 🎬 AI Documentary Generation Complete (v6.0 Zero-Touch)!" >> $GITHUB_STEP_SUMMARY
           echo "- **Topic:** ${{ github.event.inputs.topic }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Style:** ${{ github.event.inputs.style }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Subtitle Style:** ${{ github.event.inputs.subtitle_style || 'ass_karaoke' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Subtitle Style:** ${{ github.event.inputs.subtitle_style || 'auto' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Voice Engine:** ${{ github.event.inputs.voice_engine || 'auto' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Language:** ${{ github.event.inputs.language }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Resolution:** ${{ github.event.inputs.resolution }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Script-Only Mode:** ${{ github.event.inputs.script_only || 'false' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **XFade Transitions:** ${{ github.event.inputs.no_xfade == 'true' && 'disabled' || 'enabled' }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **File Size:** $(du -sh output/documentary.mp4 | cut -f1)" >> $GITHUB_STEP_SUMMARY
+          if [ -f output/documentary.mp4 ]; then
+            echo "- **File Size:** $(du -sh output/documentary.mp4 | cut -f1)" >> $GITHUB_STEP_SUMMARY
+          fi
           echo "- **Release / Artifact:** https://github.com/${{ github.repository }}/releases/tag/doc-run-${{ github.run_number }}" >> $GITHUB_STEP_SUMMARY

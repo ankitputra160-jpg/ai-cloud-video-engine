@@ -12,6 +12,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from typing import Any, Dict
@@ -26,7 +27,10 @@ from engine.config import (
     SUPPORTED_LLM_MODES,
     SUPPORTED_SUBTITLE_STYLES,
     SUPPORTED_VOICE_ENGINES,
+    load_dotenv_file,
 )
+from engine.editor_director import CreativeDirector
+from engine.llm_client import UnifiedLLMClient
 from engine.qc.inspector import QCReport, QualityInspector
 from engine.renderer.editor import VideoEditor
 from engine.renderer.thumbnail import AutoThumbnailGenerator
@@ -69,6 +73,29 @@ class DocumentaryPipeline:
         fact_sheet_path = os.path.join(self.work_dir, "fact_sheet.json")
         script_path = os.path.join(self.work_dir, "script.json")
 
+        llm_client = UnifiedLLMClient(
+            llm_mode=self.config.llm_mode,
+            openai_api_keys=getattr(self.config, "openai_api_keys", None),
+            openai_base_url=getattr(self.config, "openai_base_url", None),
+            apinex_api_keys=getattr(self.config, "apinex_api_keys", None),
+            apinex_base_url=getattr(self.config, "apinex_base_url", None),
+            github_token=getattr(self.config, "github_token", None),
+            gemini_api_key=self.config.gemini_api_key,
+            groq_api_key=self.config.groq_api_key,
+            cerebras_api_keys=getattr(self.config, "cerebras_api_keys", None),
+            hf_token=self.config.hf_token,
+        )
+
+        if str(self.config.topic).strip().lower() in ("auto", "auto_trending", "trending"):
+            logger.info("🔥 Auto-Topic mode enabled: discovering trending topic in cloud...")
+            discovery_engine = ResearchEngine(
+                timeout=self.config.http_timeout,
+                language=self.config.language,
+                llm_client=llm_client,
+            )
+            self.config.topic = PipelineConfig.sanitize_topic(discovery_engine.discover_trending_topic())
+            logger.info(f"🎯 Selected Trending Topic: {self.config.topic}")
+
         manifest: StoryboardManifest
         if self.config.storyboard_file and os.path.exists(self.config.storyboard_file):
             logger.info(f"\n--- STAGES A-C: Loading Curated Storyboard ({self.config.storyboard_file}) ---")
@@ -89,7 +116,11 @@ class DocumentaryPipeline:
                 dossier = ResearchDossier(**{k: v for k, v in d_data.items() if k in ResearchDossier.__dataclass_fields__})
                 logger.info(f"✅ Resumed Research Dossier: '{dossier.title}'")
             else:
-                research_engine = ResearchEngine(timeout=self.config.http_timeout, language=self.config.language)
+                research_engine = ResearchEngine(
+                    timeout=self.config.http_timeout,
+                    language=self.config.language,
+                    llm_client=llm_client,
+                )
                 dossier = research_engine.search_topic(self.config.topic)
                 with open(dossier_path, "w", encoding="utf-8") as f:
                     json.dump(dossier.to_dict(), f, indent=2, ensure_ascii=False)
@@ -115,6 +146,7 @@ class DocumentaryPipeline:
                 groq_api_key=self.config.groq_api_key,
                 hf_token=self.config.hf_token,
                 llm_mode=self.config.llm_mode,
+                llm_client=llm_client,
             )
             script: DocumentaryScript = writer.generate_script(
                 dossier, self.config.duration, planned_structure=planned_structure
@@ -132,18 +164,27 @@ class DocumentaryPipeline:
             logger.info(f"✅ Script composed: {len(script.chapters)} beats, {script.total_words} display words")
 
             # -------------------------------------------------------------
-            # STAGE C: HookAndBeatArchitect Dynamic Storyboard Planning
+            # STAGE C: HookAndBeatArchitect + AI Creative Director EDL
             # -------------------------------------------------------------
-            logger.info("\n--- STAGE C: Hook & Beat Hybrid Storyboard Planning ---")
+            logger.info("\n--- STAGE C: Hook & Beat Storyboard + AI Creative Director ---")
             sb_engine = StoryboardEngine()
             manifest = sb_engine.generate_storyboard(script)
             if self.config.preview_only and len(manifest.scenes) > 3:
                 logger.info("⚡ Preview mode active: slicing first 3 hook beats (~30-40s).")
                 manifest.scenes = manifest.scenes[:3]
                 manifest.target_duration = int(round(manifest.total_duration))
+
+            director = CreativeDirector(self.config, llm_client=llm_client)
+            manifest = director.direct_storyboard(
+                manifest,
+                edl_output_path=os.path.join(self.work_dir, "edl.json"),
+            )
             manifest.save_json(manifest_path)
             self.checkpoint.mark_stage_done("storyboard", manifest_path)
-            logger.info(f"✅ Storyboard ready: {len(manifest.scenes)} chapters, planned {manifest.total_duration:.1f}s")
+            logger.info(f"✅ Storyboard & EDL ready: {len(manifest.scenes)} chapters, planned {manifest.total_duration:.1f}s")
+
+        if self.config.subtitle_style == "auto":
+            self.config.subtitle_style = getattr(manifest, "recommended_subtitle_style", "") or "karaoke_word_highlight"
 
         if getattr(self.config, "script_only", False):
             vo_txt_path = os.path.join(self.work_dir, "voiceover_script.txt")
@@ -167,6 +208,17 @@ class DocumentaryPipeline:
         logger.info("\n--- STAGE D (Audio-First): Expressive Voiceover, CTC Alignment & Subtitles ---")
         voice_engine = VoiceEngine(self.config)
         manifest = voice_engine.synthesize_storyboard_narration(manifest, lock_audio_first=True)
+
+        sub_qc = SubtitleGenerator.verify_subtitles(
+            manifest,
+            width=self.config.profile.width,
+            height=self.config.profile.height,
+        )
+        with open(os.path.join(self.work_dir, "subtitle_qc.json"), "w", encoding="utf-8") as sqf:
+            json.dump(sub_qc, sqf, indent=2, ensure_ascii=False)
+        logger.info(
+            f"📝 Subtitle verification: {sub_qc['total_cues']} cues | {sub_qc['repairs_applied']} auto-repairs"
+        )
 
         srt_path = os.path.join(self.work_dir, "subtitles.srt")
         ass_path = os.path.join(self.work_dir, "subtitles.ass")
@@ -316,6 +368,9 @@ class DocumentaryPipeline:
                 duration=qc_report.actual_duration or manifest.total_duration,
             )
 
+        if getattr(self.config, "auto_cleanup", True):
+            self._cleanup_heavy_temp_files()
+
         elapsed = time.time() - start_time
         logger.info("\n" + "=" * 60)
         logger.info(f"🏆 DOCUMENTARY PRODUCTION COMPLETED in {elapsed:.1f}s")
@@ -335,15 +390,38 @@ class DocumentaryPipeline:
             "elapsed_seconds": elapsed,
         }
 
+    def _cleanup_heavy_temp_files(self) -> None:
+        """Delete heavy intermediate video/audio scratch folders after final MP4 passes."""
+        freed_bytes = 0
+        heavy_dirs = ("rendered_scenes", "visual_cache", "assets_cache", "mastered_audio", "voice_tracks", "scene_subs")
+        for sub in heavy_dirs:
+            target = os.path.join(self.work_dir, sub)
+            if not os.path.isdir(target):
+                continue
+            for root, _, files in os.walk(target):
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    try:
+                        freed_bytes += os.path.getsize(fp)
+                    except OSError:
+                        pass
+            try:
+                shutil.rmtree(target, ignore_errors=True)
+            except OSError:
+                pass
+        if freed_bytes > 0:
+            logger.info(f"🧹 Auto-Cleanup reclaimed {freed_bytes / (1024 * 1024):.1f} MB temporary scratch data.")
+
 
 def main():
-    parser = argparse.ArgumentParser(description="AI Documentary Production Engine v3.0")
-    parser.add_argument("--topic", default="The History of Electric Vehicles", help="Documentary subject")
+    load_dotenv_file()
+    parser = argparse.ArgumentParser(description="AI Documentary Production Engine v6.0")
+    parser.add_argument("--topic", default="The History of Electric Vehicles", help="Documentary subject or 'auto' for trending discovery")
     parser.add_argument("--style", default="Documentary", help="Visual/Narrative style")
     parser.add_argument("--duration", type=int, default=60, help="Target duration in seconds (10 - 1500)")
     parser.add_argument("--language", default="en", choices=["en", "hi"], help="Narration language")
-    parser.add_argument("--resolution", default="1080p", choices=["1080p", "4k", "720p"], help="Output resolution")
-    parser.add_argument("--subtitle-style", default="ass_karaoke", choices=list(SUPPORTED_SUBTITLE_STYLES), help="Subtitle render preset")
+    parser.add_argument("--resolution", default="1080p", choices=["1080p", "4k", "720p", "shorts", "9:16"], help="Output resolution")
+    parser.add_argument("--subtitle-style", default="auto", choices=list(SUPPORTED_SUBTITLE_STYLES), help="Subtitle render preset")
     parser.add_argument("--voice-engine", default="auto", choices=list(SUPPORTED_VOICE_ENGINES), help="Voice synthesizer")
     parser.add_argument("--llm-mode", default="auto", choices=list(SUPPORTED_LLM_MODES), help="LLM script backend")
     parser.add_argument("--storyboard-file", default=None, help="Optional pre-curated storyboard JSON path")
@@ -356,6 +434,7 @@ def main():
     parser.add_argument("--voice-audio", default=None, help="External human/AI narration .mp3/.wav to auto-cut, gap-pad & sync")
     parser.add_argument("--omnivoice-device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="OmniVoice compute device override")
     parser.add_argument("--no-xfade", action="store_true", help="Use fast stream-copy concat instead of smooth xfade transitions")
+    parser.add_argument("--keep-temp", action="store_true", help="Keep heavy intermediate clips after rendering")
     parser.add_argument("--preview-only", action="store_true", help="Render fast 3-beat Hook preview before full 25m render")
     parser.add_argument("--no-ai-video", action="store_true", help="Skip LTX-Video I2V hook generation")
     parser.add_argument("--thumbnail", default=None, help="Output thumbnail JPG path")
@@ -381,6 +460,7 @@ def main():
         script_only=args.script_only,
         external_voice_audio=args.voice_audio,
         enable_xfade=(not args.no_xfade),
+        auto_cleanup=(not args.keep_temp),
         enable_ai_video=(not args.no_ai_video),
         preview_only=args.preview_only,
         thumbnail_path=args.thumbnail,

@@ -3,6 +3,7 @@ engine/config.py - Centralized configuration, validation, and profile management
 """
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -113,7 +114,7 @@ VOICE_CONFIGS: Dict[str, Dict[str, Any]] = {
         "primary": "hi-IN-MadhurNeural",
         "secondary": "hi-IN-SwaraNeural",
         "female": "hi-IN-SwaraNeural",
-        "words_per_minute": 125,
+        "words_per_minute": 148,
         "piper_model": "hi_IN-rohan-medium",
         "piper_onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/rohan/medium/hi_IN-rohan-medium.onnx",
         "piper_json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/rohan/medium/hi_IN-rohan-medium.onnx.json",
@@ -260,12 +261,16 @@ class PipelineConfig:
 
     @staticmethod
     def sanitize_topic(topic: str) -> str:
-        """Strip control characters, excessive whitespace, and dangerous shell metacharacters."""
+        """Preserve Unicode letters & Devanagari matras (Mn/Mc) while stripping control/shell metacharacters."""
         if not topic:
             return "General Documentary"
-        cleaned = re.sub(r"[\r\n\t]+", " ", topic)
-        cleaned = re.sub(r"[^\w\s\-\.,\']", "", cleaned, flags=re.UNICODE)
-        cleaned = " ".join(cleaned.split())
+        normalized = unicodedata.normalize("NFC", re.sub(r"[\r\n\t]+", " ", str(topic)))
+        kept_chars = []
+        for ch in normalized:
+            cat = unicodedata.category(ch)
+            if cat[0] in ("L", "M", "N", "Z") or ch in "-.,':?!₹%()/":
+                kept_chars.append(ch)
+        cleaned = " ".join("".join(kept_chars).split())
         return cleaned[:150].strip() or "General Documentary"
 
     @property

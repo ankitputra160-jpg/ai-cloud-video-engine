@@ -188,13 +188,18 @@ class VisualAssetManager:
                     continue
 
                 # 4. Real archival / CC0 photo retrieval + Dimension QC + OpenCLIP QC
+                beat_badge = str(
+                    beat.get("date_badge")
+                    or scene.on_screen_date
+                    or ((scene.entities_spoken or [""])[0] if b_idx == 0 else "")
+                )
                 found_real = self._fetch_verified_real_beat(
                     queries=([str(beat.get("query"))] if beat.get("query") else []) + list(scene.footage_queries),
                     prompt_en=str(beat.get("ai_prompt") or scene.ai_prompt),
                     raw_path=beat_raw,
                     duration=b_dur,
                     camera=str(beat.get("camera", scene.camera)),
-                    date_badge=str(beat.get("date_badge", scene.on_screen_date)),
+                    date_badge=beat_badge,
                     used_urls=used_urls,
                 )
                 if found_real:

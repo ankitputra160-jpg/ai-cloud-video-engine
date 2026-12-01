@@ -306,11 +306,16 @@ class UnifiedLLMClient:
                     json_mode=json_mode,
                 )
             elif backend == "apinex" and self.apinex_keys:
+                apx_models = (
+                    ("free/gemini-3.8-flash", "free/deepseek-v4.1-flash", "deepseek-v4-flash", "gpt-4o-mini")
+                    if tier == "fast"
+                    else ("free/claude-sonnet-4.6", "free/gemini-3.8-flash", "deepseek-v4-pro", "gpt-4o-mini")
+                )
                 res = self._call_openai_compatible(
                     provider="apinex",
                     base_url=self.apinex_base_url,
                     keys=self.apinex_keys,
-                    models=("gpt-4o-mini", "gpt-4o"),
+                    models=apx_models,
                     prompt=prompt,
                     system_prompt=system_prompt,
                     temperature=temperature,
@@ -331,11 +336,16 @@ class UnifiedLLMClient:
                     json_mode=json_mode,
                 )
             elif backend == "groq" and self.groq_keys:
+                groq_models = (
+                    ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile")
+                    if tier == "fast"
+                    else ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile")
+                )
                 res = self._call_openai_compatible(
                     provider="groq",
                     base_url="https://api.groq.com/openai/v1",
                     keys=self.groq_keys,
-                    models=("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+                    models=groq_models,
                     prompt=prompt,
                     system_prompt=system_prompt,
                     temperature=temperature,
@@ -436,8 +446,11 @@ class UnifiedLLMClient:
         candidate_keys = self._ordered_keys(provider, keys)
 
         for key in candidate_keys:
+            key_dead = False
             for model in models:
-                # DeepSeek-R1 often rejects response_format=json_object or temperature on some endpoints
+                if key_dead:
+                    break
+                # DeepSeek-R1 & reasoning models may reject response_format=json_object or temperature
                 use_json_mode = json_mode and ("deepseek" not in model.lower())
                 body: Dict[str, Any] = {
                     "model": model,
@@ -468,15 +481,17 @@ class UnifiedLLMClient:
                                 return content
                     except urllib.error.HTTPError as e:
                         if e.code == 429:
-                            self._mark_key_cooldown(provider, key, seconds=60.0)
-                            logger.warning(f"{provider} ({model}) HTTP 429 rate-limited; rotating key/model.")
-                            if attempt == 0 and len(candidate_keys) == 1:
-                                time.sleep(1.5)
-                                continue
+                            if provider == "github_models":
+                                logger.warning(f"{provider} ({model}) HTTP 429 rate-limited; trying next GitHub model.")
+                                break
+                            self._mark_key_cooldown(provider, key, seconds=180.0)
+                            logger.warning(f"{provider} ({model}) HTTP 429 rate-limited; switching key/provider immediately.")
+                            key_dead = True
                             break
                         if e.code in (401, 403, 402):
                             self._mark_key_cooldown(provider, key, seconds=600.0)
-                            logger.warning(f"{provider} HTTP {e.code}; rotating to next key/provider.")
+                            logger.warning(f"{provider} HTTP {e.code}; switching to next key/provider.")
+                            key_dead = True
                             break
                         if e.code == 400 and use_json_mode:
                             body.pop("response_format", None)
@@ -519,7 +534,7 @@ class UnifiedLLMClient:
             gen_cfg["responseMimeType"] = "application/json"
 
         for key in self._ordered_keys("gemini", self.gemini_keys):
-            for model in ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-2.5-flash"):
+            for model in ("gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-2.5-flash"):
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
                 for attempt in range(2):
                     try:

@@ -182,7 +182,7 @@ async function runSmartBrain(userText, env) {
     const r = await callOpenAICompatible(
       "https://api.groq.com/openai/v1",
       groqKeys,
-      ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+      ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"],
       userText
     );
     if (r) return r;
@@ -204,7 +204,7 @@ async function runSmartBrain(userText, env) {
     const r = await callOpenAICompatible(
       "https://apinex.bond/v1",
       apinexKeys,
-      ["gpt-4o-mini"],
+      ["free/gemini-3.8-flash", "free/claude-sonnet-4.6", "deepseek-v4-flash", "gpt-4o-mini"],
       userText
     );
     if (r) return r;

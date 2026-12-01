@@ -290,6 +290,9 @@ class ScriptWriter:
 
             is_opening = b_idx == 0
             is_ending = b_idx == total_batches - 1
+            beat_words_mid = max(14, min(44, int(round(sec_per_scene * self.words_per_sec))))
+            beat_words_lo = max(10, beat_words_mid - 5)
+            beat_words_hi = beat_words_mid + 5
 
             if self.language == "hi":
                 prompt = (
@@ -299,8 +302,8 @@ class ScriptWriter:
                     f"Stage: {'Opening Hook (0-30s curiosity shock)' if is_opening else ('Conclusion' if is_ending else 'Deep Story Investigation')}\n"
                     f"Verified Fact Sheet ONLY (never invent fake dates):\n{fact_lines}{news_hint}{struct_hint}\n\n"
                     "STRICT SPOKEN STYLE RULES:\n"
-                    "1. Write like someone thinking out loud and explaining directly to a friend — NOT essay/book Hindi.\n"
-                    "2. Each beat = 12 to 20 words max, natural short clauses. Every 3rd beat MUST be a Pattern Interrupt (question, contrast, or twist like 'ज़रा सोचिए...', 'लेकिन यहीं असली खेल शुरू होता है').\n"
+                    "1. Write pure, grammatical, natural spoken Hindi/Hinglish like Dhruv Rathee / Nitish Rajput explaining directly to a friend — NOT broken words or bookish Hindi.\n"
+                    f"2. Each beat MUST be {beat_words_lo} to {beat_words_hi} spoken words (to fit target {sec_per_scene:.1f}s per beat cleanly). Every 3rd beat MUST be a Pattern Interrupt (question, contrast, or twist like 'ज़रा सोचिए...', 'लेकिन यहीं असली खेल शुरू होता है').\n"
                     "3. Whenever a Beat specifies [tweet_card] or [news_card], narration MUST introduce the exact person/source & date explicitly (e.g. 'जैसा कि आप देख सकते हैं, ... ने साफ लिखा').\n"
                     "4. BAN bookish words: 'महज़', 'निष्कर्षतः', 'इस प्रकार', 'अत्यंत महत्वपूर्ण', 'सर्वविदित है', 'गौरतलब है कि', 'पुनरीक्षण'.\n"
                     "5. Use compact readable display forms on numbers/English terms: '₹500 Cr', '45%', '2026', 'Supreme Court', 'CJI'.\n"
@@ -314,7 +317,7 @@ class ScriptWriter:
                     f"Batch {b_idx + 1}/{total_batches} | Generate EXACTLY {count} engaging conversational documentary beats.\n"
                     f"Continuity: {prev_context}\n"
                     f"Verified Facts ONLY:\n{fact_lines}{news_hint}{struct_hint}\n\n"
-                    "RULES: 15-22 spoken words per beat, direct conversational storytelling, explicitly introduce any planned tweet/news speaker & date, pattern interrupt question every 3rd beat, "
+                    f"RULES: {beat_words_lo}-{beat_words_hi} spoken words per beat (to hit ~{sec_per_scene:.1f}s pacing), direct conversational storytelling, explicitly introduce any planned tweet/news speaker & date, pattern interrupt question every 3rd beat, "
                     "max 1 tag from [pause:0.4s], [slow]...[/slow], [fear]...[/fear], [angry]...[/angry], [fast]...[/fast].\n"
                     'Return strictly JSON: {"beats": [{"title": "...", "tagged_narration": "...", "visual_prompt_en": "...", "scene_type": "real_photo|tweet_card|news_card|logo_card|counter_card|quote_card|map_card|ai_image", "mood": "mysterious|curious|intense|focused|epic", "on_screen_date": ""}]}'
                 )
@@ -580,7 +583,7 @@ class ScriptWriter:
 
         for i in range(num_chapters):
             ch_meta = chapter_types[i % len(chapter_types)]
-            target_words = max(10, min(28, int(sec_per_ch * self.words_per_sec)))
+            target_words = max(10, min(48, int(round(sec_per_ch * self.words_per_sec))))
             date_tag = timeline[i % len(timeline)]["year"] if timeline and (i % 2 == 1) else ""
             entity = entities[i % len(entities)]
             is_interrupt = (i % 3 == 0)
@@ -685,7 +688,7 @@ class ScriptWriter:
 
         for i in range(num_chapters):
             ch_meta = chapter_types[i % len(chapter_types)]
-            target_words = max(12, min(24, int(sec_per_ch * self.words_per_sec)))
+            target_words = max(12, min(48, int(round(sec_per_ch * self.words_per_sec))))
             date_tag = timeline[i % len(timeline)]["year"] if timeline and (i % 2 == 1) else ""
             entity = entities[i % len(entities)]
             is_interrupt = (i % 3 == 0)

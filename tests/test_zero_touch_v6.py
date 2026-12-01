@@ -14,7 +14,8 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from engine.config import PipelineConfig, PROFILES
+from engine.assets.compositor import DocumentaryCompositor
+from engine.config import PipelineConfig, PROFILES, VOICE_CONFIGS
 from engine.editor_director import CreativeDirector, DYNAMIC_SUBTITLE_STYLES
 from engine.llm_client import (
     GITHUB_MODELS_FAST,
@@ -172,6 +173,31 @@ class TestZeroTouchV6(unittest.TestCase):
                 self.assertIn("PlayResX: 1080", content)
                 self.assertIn("PlayResY: 1920", content)
                 self.assertIn("Dialogue:", content)
+
+    def test_hindi_topic_sanitization_duration_and_compositor_preview(self):
+        raw_hi = "भारत रत्न क्या है अब तक कितने लोगों को भारत रत्न मिला है"
+        self.assertEqual(PipelineConfig.sanitize_topic(raw_hi), raw_hi)
+        self.assertGreaterEqual(VOICE_CONFIGS["hi"]["words_per_minute"], 145)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_png = os.path.join(tmp, "sub_prev.png")
+            out_png = SubtitleGenerator.render_subtitle_preview_image(
+                prev_png, sample_text="भारत रत्न Bharat सच", style_mode="karaoke_word_highlight", width=640, height=360
+            )
+            self.assertTrue(out_png and os.path.exists(out_png) and os.path.getsize(out_png) > 3000)
+
+            import subprocess
+            raw_img = os.path.join(tmp, "frame.png")
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:duration=1", "-frames:v", "1", raw_img],
+                check=True,
+            )
+            comp_mp4 = os.path.join(tmp, "comp.mp4")
+            res = DocumentaryCompositor.render_layered_motion_clip(
+                raw_img, comp_mp4, duration=2.0, width=640, height=360, camera="zoom_in",
+                date_badge="1954", callout_text="भारत रत्न",
+            )
+            self.assertTrue(res and os.path.exists(res) and os.path.getsize(res) > 5000)
 
     def test_voicestudio_offline_falls_back_cleanly_to_edge_tts(self):
         with tempfile.TemporaryDirectory() as tmp:

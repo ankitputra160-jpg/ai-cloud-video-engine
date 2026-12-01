@@ -76,14 +76,38 @@ def animate_image_to_video(
     date_badge: str = "",
     timeout: int = 90,
     add_film_grain: bool = True,
+    callout_text: str = "",
+    enable_multilayer: bool = True,
 ) -> Optional[str]:
-    """Animate landscape photos with Ken Burns motion + grain; composite portraits over blur."""
+    """Animate still images through Multi-Layer Documentary Compositor (animated grid,
+    3D parallax frame/cutout, opening punch, mid-beat callouts) with classic FFmpeg fallback."""
     if not image_path or not os.path.exists(image_path):
         return None
 
     dur = max(1.0, float(duration))
-    total_frames = max(25, int(round(dur * fps)))
     img_w, img_h = _probe_image_dims(image_path)
+
+    if enable_multilayer:
+        from engine.assets.compositor import DocumentaryCompositor
+        composed = DocumentaryCompositor.render_layered_motion_clip(
+            image_path=image_path,
+            output_path=output_path,
+            duration=dur,
+            width=width,
+            height=height,
+            fps=fps,
+            camera=camera,
+            date_badge=date_badge,
+            callout_text=callout_text,
+            add_film_grain=add_film_grain,
+            timeout=timeout,
+            img_w=img_w,
+            img_h=img_h,
+        )
+        if composed:
+            return composed
+
+    total_frames = max(25, int(round(dur * fps)))
     aspect = (img_w / img_h) if img_h > 0 else 1.77
     is_portrait_output = height > width
     is_portrait_or_square = (aspect < 1.30) and not is_portrait_output

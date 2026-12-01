@@ -47,7 +47,19 @@ class VideoEditor:
             return None
 
         prof = self.config.profile
-        if self.config.burn_subtitles and self.config.subtitle_style == "glow_karaoke":
+        studio_styles = {
+            "glow_karaoke",
+            "karaoke_word_highlight",
+            "cinematic_clean_box",
+            "bold_impact_pop",
+            "yellow_documentary_classic",
+            "minimal_lower_third",
+            "ass_karaoke",
+        }
+        active_sub_style = getattr(scene, "subtitle_style", "") or self.config.subtitle_style
+        if active_sub_style == "auto":
+            active_sub_style = "karaoke_word_highlight"
+        if self.config.burn_subtitles and active_sub_style in studio_styles:
             if SubtitleGenerator.render_glow_subtitled_scene(
                 scene=scene,
                 video_path=scene.video_asset_path,
@@ -59,6 +71,7 @@ class VideoEditor:
                 language=self.config.language,
                 crf=prof.crf,
                 encoder=self.encoder,
+                style_mode=active_sub_style,
             ):
                 if os.path.exists(scene_mp4):
                     return scene_mp4
@@ -196,7 +209,7 @@ class VideoEditor:
         scenes: List[SceneDefinition],
         output_path: str,
         faststart: bool = True,
-        td: float = 0.28,
+        td: float = 0.20,
     ) -> bool:
         """Zero-drift smooth visual xfade transitions using outgoing tpad frame clone (`sum(dur)` preserved)."""
         if len(scene_files) < 2 or len(scene_files) != len(scenes):

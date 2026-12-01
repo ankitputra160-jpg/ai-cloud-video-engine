@@ -519,7 +519,7 @@ class UnifiedLLMClient:
             gen_cfg["responseMimeType"] = "application/json"
 
         for key in self._ordered_keys("gemini", self.gemini_keys):
-            for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            for model in ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-2.5-flash"):
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
                 for attempt in range(2):
                     try:

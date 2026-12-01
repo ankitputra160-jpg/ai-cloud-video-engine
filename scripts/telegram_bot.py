@@ -529,7 +529,9 @@ def handle_command(
         send_telegram_text(bot_token, chat_id, reply)
         return reply
 
-    return None
+    # Route any unrecognized /sentence (e.g., '/अभी कोई वीडियो बन रहा है क्या?') to Smart AI Brain
+    logger.info(f"Routing unrecognized slash message from {chat_id} to Smart NL Brain")
+    return _handle_natural_language(clean.lstrip("/").strip(), str(chat_id), bot_token, gh_token, repo, llm_client=llm_client)
 
 
 def poll_once(bot_token: str, gh_token: str, repo: str, allowed_chats: Set[str], timeout_sec: int = 0) -> int:

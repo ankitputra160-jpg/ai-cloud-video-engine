@@ -16,3 +16,6 @@ llama-cpp-python>=0.3.2
 ctc-forced-aligner @ git+https://github.com/MahmoudAshraf97/ctc-forced-aligner.git
 IndicF5 @ git+https://github.com/ai4bharat/IndicF5.git
 parler-tts @ git+https://github.com/huggingface/parler-tts.git
+omnivoice>=0.2.0
+whisperx>=3.3.0
+demucs>=4.0.1

@@ -340,7 +340,9 @@ async function handleSlashCommand(text, chatId, env, repo, ghToken, botToken) {
       chatId,
       cancelled.length ? `🛑 Cancelled Runs: ${cancelled.join(", ")}` : "ℹ️ Cancel करने के लिए कोई active run नहीं।"
     );
+    return true;
   }
+  return false;
 }
 
 async function processUpdate(update, env) {
@@ -358,11 +360,11 @@ async function processUpdate(update, env) {
   if (!botToken) return;
 
   if (text.startsWith("/")) {
-    await handleSlashCommand(text, chatId, env, repo, ghToken, botToken);
-    return;
+    const handled = await handleSlashCommand(text, chatId, env, repo, ghToken, botToken);
+    if (handled !== false) return;
   }
 
-  const parsed = await runSmartBrain(text, env);
+  const parsed = await runSmartBrain(text.replace(/^\/+/, "").trim(), env);
   if (!parsed) {
     await sendTelegram(botToken, chatId, "🤖 AI Brain अभी व्यस्त है — सीधा `/make <topic>` या `/short <topic>` भेजें।");
     return;

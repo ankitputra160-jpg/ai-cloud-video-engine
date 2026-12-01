@@ -245,6 +245,49 @@ class TestZeroTouchV6(unittest.TestCase):
             self.assertIn("Auto-Trending", res_auto)
             self.assertEqual(dispatched_inputs[-1]["topic"], "auto")
 
+            # Natural language intent (Groq/OpenAI Brain): vertical short in English with bold_impact_pop
+            fake_llm = UnifiedLLMClient(llm_mode="groq", groq_api_key="dummy-groq-nl")
+            with patch.object(fake_llm, "is_llm_available", return_value=True), \
+                 patch.object(
+                     fake_llm,
+                     "generate_json",
+                     return_value={
+                         "intent": "make_short",
+                         "topic": "Cyber Arrest Scam",
+                         "language": "en",
+                         "duration": 45,
+                         "style": "Vox Explainer",
+                         "subtitle_style": "bold_impact_pop",
+                         "voice_engine": "auto",
+                         "reply": "Starting short!",
+                     },
+                 ):
+                nl_res = handle_command(
+                    "Make a 45s vertical reel on Cyber Arrest Scam in English with bold impact subtitles",
+                    "8915917343",
+                    "tok",
+                    "gh",
+                    "o/r",
+                    allowed,
+                    llm_client=fake_llm,
+                )
+                self.assertIn("9:16 Shorts", nl_res)
+                self.assertEqual(dispatched_inputs[-1]["resolution"], "shorts")
+                self.assertEqual(dispatched_inputs[-1]["language"], "en")
+                self.assertEqual(dispatched_inputs[-1]["subtitle_style"], "bold_impact_pop")
+
+            # Natural language pure chat question must NOT dispatch a video workflow
+            before_count = len(dispatched_inputs)
+            with patch.object(fake_llm, "is_llm_available", return_value=True), \
+                 patch.object(
+                     fake_llm,
+                     "generate_json",
+                     return_value={"intent": "chat", "reply": "हम 5 डायनामिक सबटाइटल स्टाइल सपोर्ट करते हैं।"},
+                 ):
+                chat_res = handle_command("कौन से सबटाइटल उपलब्ध हैं?", "8146265514", "tok", "gh", "o/r", allowed, llm_client=fake_llm)
+                self.assertIn("5 डायनामिक", chat_res)
+                self.assertEqual(len(dispatched_inputs), before_count)
+
         # Verify poll_once acknowledges max_update_id + 1
         tg_calls = []
 

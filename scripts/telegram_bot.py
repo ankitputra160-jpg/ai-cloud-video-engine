@@ -30,8 +30,38 @@ ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from engine.config import load_dotenv_file
+from engine.config import (
+    SUPPORTED_STYLES,
+    SUPPORTED_SUBTITLE_STYLES,
+    SUPPORTED_VOICE_ENGINES,
+    load_dotenv_file,
+)
 from engine.llm_client import UnifiedLLMClient
+
+_CHAT_MEMORY: Dict[str, List[str]] = {}
+
+_INTENT_SYSTEM_PROMPT = (
+    "You are the intelligent AI Video Assistant for @aivideoenginebot (Hindi/Hinglish/English).\n"
+    "Analyze the user's message and classify intent strictly as JSON:\n"
+    '{\n'
+    '  "intent": "make_video | make_short | auto_trending | status | queue | cancel | chat",\n'
+    '  "topic": "<clean concise video topic or empty>",\n'
+    '  "language": "hi | en",\n'
+    '  "duration": 90,\n'
+    '  "style": "Documentary | 2D Animation | Vox Explainer | Historical | Scientific | Biographical",\n'
+    '  "subtitle_style": "auto | karaoke_word_highlight | cinematic_clean_box | bold_impact_pop | yellow_documentary_classic | minimal_lower_third",\n'
+    '  "voice_engine": "auto | voicestudio | omnivoice | fish | sarvam | edge",\n'
+    '  "run_id": "",\n'
+    '  "reply": "<helpful friendly Hindi/Hinglish answer when intent is chat, or short confirmation>"\n'
+    '}\n'
+    "Rules:\n"
+    "- Default language='hi' unless user asks for English.\n"
+    "- Use make_short (default duration 45) if user mentions shorts, reels, 9:16, vertical, or <60s.\n"
+    "- Use make_video (default duration 90) for documentary/long videos.\n"
+    "- Use auto_trending when user says auto/trending/khud topic dhundo.\n"
+    "- Use chat when user is only asking questions, brainstorming hooks, or greeting (do NOT invent a video job).\n"
+    "Return strict JSON only."
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -232,6 +262,121 @@ def cancel_workflow_runs(repo: str, gh_token: str, target_run_id: Optional[str] 
     return cancelled
 
 
+def _handle_natural_language(
+    text: str,
+    chat_id: str,
+    bot_token: str,
+    gh_token: str,
+    repo: str,
+    llm_client: Optional[UnifiedLLMClient] = None,
+) -> Optional[str]:
+    """Understand free-form Hindi/Hinglish/English chat via Groq -> OpenAI -> ApiNex -> GitHub Models."""
+    llm = llm_client or UnifiedLLMClient(llm_mode="groq")
+    if not llm.is_llm_available():
+        reply = "🤖 सीधा कमांड भेजें: /make <topic>, /short <topic>, /auto, या /help"
+        send_telegram_text(bot_token, chat_id, reply)
+        return reply
+
+    history = _CHAT_MEMORY.get(chat_id, [])[-4:]
+    ctx_block = ("\nRecent chat:\n" + "\n".join(history)) if history else ""
+    parsed = llm.generate_json(
+        prompt=f"User message: {text}{ctx_block}",
+        system_prompt=_INTENT_SYSTEM_PROMPT,
+        temperature=0.3,
+        max_tokens=450,
+        task_tier="fast",
+    )
+
+    history.append(f"User: {text[:160]}")
+    if not isinstance(parsed, dict) or not parsed.get("intent"):
+        reply = "🤔 बात पूरी तरह समझ नहीं आई—थोड़ा साफ लिखें या `/make <topic>` भेजें।"
+        send_telegram_text(bot_token, chat_id, reply)
+        _CHAT_MEMORY[chat_id] = history[-4:]
+        return reply
+
+    intent = str(parsed.get("intent", "chat")).strip().lower()
+    lang = "en" if str(parsed.get("language", "hi")).strip().lower() == "en" else "hi"
+    try:
+        dur_int = max(10, min(1500, int(parsed.get("duration") or (45 if intent == "make_short" else 90))))
+    except Exception:
+        dur_int = 45 if intent == "make_short" else 90
+
+    style = str(parsed.get("style", "Documentary")).strip()
+    if style not in SUPPORTED_STYLES:
+        style = "Vox Explainer" if intent == "make_short" else "Documentary"
+
+    sub_style = str(parsed.get("subtitle_style", "auto")).strip()
+    if sub_style not in SUPPORTED_SUBTITLE_STYLES:
+        sub_style = "karaoke_word_highlight" if intent == "make_short" else "auto"
+
+    voice_eng = str(parsed.get("voice_engine", "auto")).strip().lower()
+    if voice_eng not in SUPPORTED_VOICE_ENGINES:
+        voice_eng = "auto"
+
+    topic = str(parsed.get("topic", "")).strip()
+
+    if intent == "status":
+        return handle_command("/status", chat_id, bot_token, gh_token, repo, {chat_id}, llm_client=llm)
+    if intent == "queue":
+        return handle_command("/queue", chat_id, bot_token, gh_token, repo, {chat_id}, llm_client=llm)
+    if intent == "cancel":
+        rid = str(parsed.get("run_id", "")).strip()
+        return handle_command(f"/cancel {rid}".strip(), chat_id, bot_token, gh_token, repo, {chat_id}, llm_client=llm)
+    if intent == "auto_trending":
+        inputs = {
+            "topic": "auto",
+            "language": lang,
+            "duration": str(dur_int),
+            "resolution": "shorts" if dur_int <= 60 else "1080p",
+            "style": style,
+            "subtitle_style": sub_style,
+            "voice_engine": voice_eng,
+            "llm_mode": "auto",
+        }
+        ok, info = trigger_github_workflow(repo, gh_token, inputs)
+        reply = (
+            f"🔥 AI Brain: Trending Auto-Video शुरू!\nDuration: {dur_int}s | Res: {inputs['resolution']} | Sub: {sub_style}\n🔗 {info}"
+            if ok
+            else f"❌ Auto trigger failed: {info}"
+        )
+        send_telegram_text(bot_token, chat_id, reply)
+        history.append(f"Bot: {reply[:140]}")
+        _CHAT_MEMORY[chat_id] = history[-4:]
+        return reply
+
+    if intent in ("make_video", "make_short") and topic:
+        is_short = intent == "make_short"
+        inputs = {
+            "topic": topic[:140],
+            "language": lang,
+            "duration": str(dur_int),
+            "resolution": "shorts" if is_short else "1080p",
+            "style": style,
+            "subtitle_style": sub_style,
+            "voice_engine": voice_eng,
+            "llm_mode": "auto",
+        }
+        ok, info = trigger_github_workflow(repo, gh_token, inputs)
+        badge = "📱 9:16 Shorts" if is_short else "🎬 1080p Video"
+        reply = (
+            f"🧠 AI ने आपका निर्देश समझा — {badge} शुरू!\n"
+            f"📌 Topic: {inputs['topic']}\n"
+            f"⏱️ {dur_int}s | 🌐 {lang} | 🎨 {style} | 📝 {sub_style}\n🔗 {info}"
+            if ok
+            else f"❌ Workflow dispatch failed: {info}"
+        )
+        send_telegram_text(bot_token, chat_id, reply)
+        history.append(f"Bot: {reply[:140]}")
+        _CHAT_MEMORY[chat_id] = history[-4:]
+        return reply
+
+    reply = str(parsed.get("reply") or "जी बताएं, किस टॉपिक पर वीडियो बनाना है?").strip()
+    send_telegram_text(bot_token, chat_id, reply)
+    history.append(f"Bot: {reply[:140]}")
+    _CHAT_MEMORY[chat_id] = history[-4:]
+    return reply
+
+
 def handle_command(
     text: str,
     chat_id: str,
@@ -239,19 +384,24 @@ def handle_command(
     gh_token: str,
     repo: str,
     allowed_chats: Set[str],
+    llm_client: Optional[UnifiedLLMClient] = None,
 ) -> Optional[str]:
-    """Authorize chat ID and execute /make, /short, /auto, /status, /queue, or /cancel."""
+    """Authorize chat ID and execute /commands or Natural-Language Smart AI intents."""
     if str(chat_id) not in allowed_chats:
         logger.warning(f"Blocked unauthorized Telegram chat_id: {chat_id}")
         return None
 
     clean = (text or "").strip()
-    if not clean.startswith("/"):
+    if not clean:
         return None
+    if not clean.startswith("/"):
+        logger.info(f"Processing smart NL chat from {chat_id}: {clean[:50]}")
+        return _handle_natural_language(clean, str(chat_id), bot_token, gh_token, repo, llm_client=llm_client)
 
     parts = clean.split(maxsplit=1)
     cmd = parts[0].split("@")[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
+    logger.info(f"Handled {cmd} from {chat_id}")
 
     if cmd in ("/start", "/help"):
         reply = (

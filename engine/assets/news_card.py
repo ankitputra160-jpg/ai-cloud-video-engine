@@ -573,8 +573,11 @@ class InvestigativeCardGenerator:
         else:
             fc_x, fc_y = w * 0.5, h * 0.5
 
-        num_match = re.search(r"([\d,.]+)", stat_value or headline)
-        stat_target = float(num_match.group(1).replace(",", "")) if num_match else 100.0
+        num_match = re.search(r"(\d[\d,]*(?:\.\d+)?)", stat_value or headline)
+        try:
+            stat_target = float(num_match.group(1).replace(",", "")) if num_match else 100.0
+        except ValueError:
+            stat_target = 100.0
         stat_template = stat_value or (num_match.group(0) if num_match else "100%")
 
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)

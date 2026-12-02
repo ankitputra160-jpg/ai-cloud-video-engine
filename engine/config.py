@@ -114,7 +114,7 @@ VOICE_CONFIGS: Dict[str, Dict[str, Any]] = {
         "primary": "hi-IN-MadhurNeural",
         "secondary": "hi-IN-SwaraNeural",
         "female": "hi-IN-SwaraNeural",
-        "words_per_minute": 148,
+        "words_per_minute": 165,
         "piper_model": "hi_IN-rohan-medium",
         "piper_onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/rohan/medium/hi_IN-rohan-medium.onnx",
         "piper_json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/rohan/medium/hi_IN-rohan-medium.onnx.json",

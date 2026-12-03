@@ -11,6 +11,7 @@ const DEFAULT_REPO = "ankitputra160-jpg/ai-cloud-video-engine";
 const WORKFLOW_FILE = "generate_documentary.yml";
 
 const VALID_STYLES = new Set([
+  "Auto",
   "Documentary",
   "2D Animation",
   "Vox Explainer",
@@ -35,7 +36,7 @@ Analyze the user's message and classify intent strictly as JSON:
   "topic": "<clean concise video topic or empty>",
   "language": "hi | en",
   "duration": 90,
-  "style": "Documentary | 2D Animation | Vox Explainer | Historical | Scientific | Biographical",
+  "style": "Auto | Documentary | 2D Animation | Vox Explainer | Historical | Scientific | Biographical",
   "subtitle_style": "auto | karaoke_word_highlight | cinematic_clean_box | bold_impact_pop | yellow_documentary_classic | minimal_lower_third",
   "voice_engine": "auto | voicestudio | omnivoice | fish | sarvam | edge",
   "run_id": "",
@@ -279,7 +280,7 @@ async function handleSlashCommand(text, chatId, env, repo, ghToken, botToken) {
       language: lang,
       duration: dur || (isShort ? "45" : isAuto ? "60" : "90"),
       resolution: isShort ? "shorts" : "1080p",
-      style: isShort ? "Vox Explainer" : "Documentary",
+      style: isShort ? "Vox Explainer" : "Auto",
       subtitle_style: isShort ? "karaoke_word_highlight" : "auto",
       voice_engine: "auto",
       llm_mode: "auto",
@@ -379,7 +380,7 @@ async function processUpdate(update, env) {
 
   const lang = String(parsed.language || "hi").toLowerCase() === "en" ? "en" : "hi";
   const durInt = Math.max(10, Math.min(1500, parseInt(parsed.duration, 10) || (intent === "make_short" ? 45 : 90)));
-  const style = VALID_STYLES.has(parsed.style) ? parsed.style : intent === "make_short" ? "Vox Explainer" : "Documentary";
+  const style = VALID_STYLES.has(parsed.style) ? parsed.style : intent === "make_short" ? "Vox Explainer" : "Auto";
   const subStyle = VALID_SUB_STYLES.has(parsed.subtitle_style)
     ? parsed.subtitle_style
     : intent === "make_short"

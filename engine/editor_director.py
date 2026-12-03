@@ -14,8 +14,9 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from engine.config import PipelineConfig
+from engine.config import PipelineConfig, infer_primary_style_for_topic
 from engine.llm_client import UnifiedLLMClient
+from engine.assets.html_motion import BUILTIN_TEMPLATES, HtmlMotionGenerator
 from engine.storyboard import SceneDefinition, StoryboardManifest
 
 logger = logging.getLogger("editor.director")
@@ -63,6 +64,20 @@ ALLOWED_VISUAL_TYPES: Tuple[str, ...] = (
     "counter_card",
     "logo_card",
     "hero_ltx_i2v",
+    "html_motion",
+)
+
+SCENE_STYLES: Tuple[str, ...] = (
+    "documentary",
+    "2d_animation",
+    "vox_explainer",
+    "html_motion",
+)
+
+_ABSTRACT_CONCEPT_RE = re.compile(
+    r"\b(?:how|why|mechanism|algorithm|concept|system|theory|process|timeline|impact|compare|versus|vs)\b|"
+    r"कैसे\s+काम|क्यों|सिद्धांत|प्रक्रिया|तुलना|अंतर|असर|फायदे|नुकसान|चरण",
+    flags=re.IGNORECASE,
 )
 
 DYNAMIC_SUBTITLE_STYLES: Tuple[str, ...] = (
@@ -217,12 +232,26 @@ class CreativeDirector:
         if self.config.subtitle_style == "auto":
             self.config.subtitle_style = chosen_sub_style
 
+        is_auto_hybrid = bool(getattr(self.config, "is_auto_style", False)) or (
+            str(getattr(self.config, "style", "") or "").strip().lower() == "auto"
+        )
+        inferred_primary_style = (
+            infer_primary_style_for_topic(manifest.topic, self.config.resolution)
+            if is_auto_hybrid
+            else self.config.style
+        )
+        if isinstance(llm_plan, dict) and is_auto_hybrid:
+            llm_primary = str(llm_plan.get("primary_style", "") or llm_plan.get("inferred_primary_style", "")).strip()
+            if llm_primary in ("Documentary", "2D Animation", "Vox Explainer", "Historical", "Scientific", "Biographical"):
+                inferred_primary_style = llm_primary
+
         prev_scene_cam = ""
         prev_scene_trans = ""
         prev_beat_cam = ""
         prev_beat_trans = ""
         prev_theme = ""
         cum_time = 0.0
+        global_beat_counter = 0
         edl_entries: List[Dict[str, Any]] = []
 
         for idx, scene in enumerate(manifest.scenes):
@@ -245,6 +274,7 @@ class CreativeDirector:
                 for b_idx, beat in enumerate(beats):
                     beat.setdefault("beat_id", f"{scene.scene_id}_b{b_idx + 1}")
                     beat["visual_type"] = "chapter_card"
+                    beat["scene_style"] = "documentary"
                     beat["layout_theme"] = "dark_navy"
                     beat["camera"] = "static_focus"
                     beat["transition"] = chosen_trans
@@ -271,6 +301,7 @@ class CreativeDirector:
 
             is_hook = cum_time < 15.0 or idx == 0
             has_stat = bool(_STAT_FACT_RE.search(scene.narration or ""))
+            has_abstract = bool(_ABSTRACT_CONCEPT_RE.search(scene.narration or ""))
             is_data_or_card = scene.visual_type in _CARD_VISUAL_TYPES or has_stat
             is_suspense = (scene.bgm_mood or "").lower() in ("suspense", "dramatic") or scene.is_archive_quote
 
@@ -393,6 +424,64 @@ class CreativeDirector:
                 else:
                     beat["callout_text"] = _default_callout_text(scene, beat)
 
+                # Per-beat scene_style decision (documentary | 2d_animation | vox_explainer | html_motion)
+                llm_sstyle = str(
+                    ai_beat.get("scene_style")
+                    or (ai_choice.get("scene_style") if b_idx == 0 else "")
+                    or beat.get("scene_style")
+                    or ""
+                ).strip().lower()
+                if llm_sstyle in SCENE_STYLES:
+                    chosen_sstyle = llm_sstyle
+                    if chosen_sstyle == "html_motion" and not beat.get("preferred_media_url") and beat["visual_type"] not in ("news_card", "tweet_card", "quote_card"):
+                        beat["visual_type"] = "html_motion"
+                elif beat["visual_type"] == "html_motion":
+                    chosen_sstyle = "html_motion"
+                elif is_auto_hybrid:
+                    is_evidence = beat["visual_type"] in ("news_card", "tweet_card", "quote_card") or bool(beat.get("article_url") or beat.get("preferred_media_url"))
+                    # Target ~25% html_motion (hooks, steps/mechanisms, stats/comparisons), mix 2d_animation & documentary
+                    if not is_evidence and (
+                        (idx == 0 and b_idx == 0)
+                        or (global_beat_counter % 4 == 0)
+                        or (has_stat and b_idx > 0)
+                    ):
+                        chosen_sstyle = "html_motion"
+                        beat["visual_type"] = "html_motion"
+                    elif not is_evidence and (
+                        beat["visual_type"] in ("ai_image", "hero_ltx_i2v")
+                        or has_abstract
+                        or (global_beat_counter % 3 == 2)
+                    ):
+                        chosen_sstyle = "2d_animation"
+                        if beat["visual_type"] == "real_photo":
+                            beat["visual_type"] = "ai_image"
+                    elif beat["visual_type"] in ("stat_card", "map_card", "counter_card", "logo_card"):
+                        chosen_sstyle = "vox_explainer"
+                    else:
+                        chosen_sstyle = "documentary"
+                else:
+                    if getattr(self.config, "is_2d_style", False):
+                        chosen_sstyle = "2d_animation"
+                    elif beat["visual_type"] in ("stat_card", "map_card", "counter_card"):
+                        chosen_sstyle = "vox_explainer"
+                    else:
+                        chosen_sstyle = "documentary"
+
+                beat["scene_style"] = chosen_sstyle
+                if chosen_sstyle == "html_motion":
+                    raw_tpl = str(ai_beat.get("html_template") or beat.get("html_template") or "").strip().lower()
+                    beat["html_template"] = (
+                        raw_tpl
+                        if raw_tpl in BUILTIN_TEMPLATES
+                        else HtmlMotionGenerator.pick_template_for_beat(
+                            topic=manifest.topic,
+                            narration=scene.narration,
+                            callout_text=beat["callout_text"],
+                            beat_index=global_beat_counter,
+                        )
+                    )
+                global_beat_counter += 1
+
             scene.visual_beats = beats
             scene.camera = beats[0]["camera"]
             scene.transition = beats[0]["transition"]
@@ -413,6 +502,7 @@ class CreativeDirector:
                     {
                         "beat_id": b.get("beat_id"),
                         "visual_type": b.get("visual_type"),
+                        "scene_style": b.get("scene_style"),
                         "layout_theme": b.get("layout_theme"),
                         "camera": b.get("camera"),
                         "transition": b.get("transition"),
@@ -427,7 +517,55 @@ class CreativeDirector:
             prev_scene_trans = scene.transition
             cum_time += float(scene.duration)
 
+        if is_auto_hybrid:
+            all_eligible = [
+                b for s in manifest.scenes for b in (s.visual_beats or [])
+                if b.get("visual_type") != "chapter_card"
+            ]
+            if len(all_eligible) >= 4:
+                non_ev = [
+                    b for b in all_eligible
+                    if b.get("visual_type") not in ("news_card", "tweet_card", "quote_card")
+                    and not b.get("preferred_media_url")
+                ]
+                t_min = max(1, round(len(all_eligible) * 0.20))
+                t_max = max(t_min, round(len(all_eligible) * 0.30))
+                cur_html = [b for b in all_eligible if b.get("scene_style") == "html_motion"]
+                for b in non_ev:
+                    if len(cur_html) >= t_min:
+                        break
+                    if b.get("scene_style") != "html_motion":
+                        b["scene_style"] = "html_motion"
+                        b["visual_type"] = "html_motion"
+                        b["html_template"] = HtmlMotionGenerator.pick_template_for_beat(
+                            topic=manifest.topic, callout_text=b.get("callout_text", ""), beat_index=len(cur_html)
+                        )
+                        cur_html.append(b)
+                # Ensure at least one 2d_animation beat when enough non-html beats remain
+                if not any(b.get("scene_style") == "2d_animation" for b in all_eligible):
+                    for b in non_ev:
+                        if b.get("scene_style") != "html_motion":
+                            b["scene_style"] = "2d_animation"
+                            if b.get("visual_type") == "real_photo":
+                                b["visual_type"] = "ai_image"
+                            break
+                if len(cur_html) > t_max:
+                    for b in reversed(cur_html[1:]):
+                        if len(cur_html) <= t_max:
+                            break
+                        b["scene_style"] = "2d_animation"
+                        b["visual_type"] = "ai_image"
+                        cur_html.remove(b)
+                # Refresh edl_summary beats snapshot after balancing
+                for idx_s, s in enumerate(manifest.scenes):
+                    if idx_s < len(edl_entries) and s.visual_beats:
+                        for b_s, b_e in zip(s.visual_beats, edl_entries[idx_s]["beats"]):
+                            b_e["scene_style"] = b_s.get("scene_style")
+                            b_e["visual_type"] = b_s.get("visual_type")
+
         manifest.edl_summary = {
+            "style_mode": self.config.style,
+            "inferred_primary_style": inferred_primary_style,
             "subtitle_style": self.config.subtitle_style,
             "recommended_subtitle_style": chosen_sub_style,
             "scene_count": len(edl_entries),
@@ -500,20 +638,23 @@ class CreativeDirector:
                 f"Resolution: {self.config.resolution} ({self.config.profile.width}x{self.config.profile.height})\n"
                 f"Subtitle choices: {', '.join(DYNAMIC_SUBTITLE_STYLES)}\n"
                 f"Allowed visual_types: {', '.join(ALLOWED_VISUAL_TYPES)}\n"
+                f"Allowed scene_styles: {', '.join(SCENE_STYLES)}\n"
                 f"Allowed layout_themes: {', '.join(LAYOUT_THEMES)}\n"
                 f"Allowed cameras: {', '.join(CAMERA_MOTIONS)}\n"
                 f"Allowed transitions: {', '.join(TRANSITIONS)}\n"
                 f"Allowed SFX tags: {', '.join(SFX_TAGS)}\n\n"
                 f"Scenes:\n{json.dumps(brief_scenes, ensure_ascii=False)}\n\n"
                 "Rules:\n"
-                "1. Pick ONE best `subtitle_style` matching the topic mood and format.\n"
-                "2. For EVERY ~6s beat inside each scene's `beats`, decide `visual_type`, `layout_theme` (dark_navy | warm_paper | charcoal_grid), "
+                "1. Pick ONE best `subtitle_style` matching the topic mood and format (and `primary_style` if Style is Auto).\n"
+                "2. For EVERY ~6s beat inside each scene's `beats`, decide `scene_style` (documentary | 2d_animation | vox_explainer | html_motion), "
+                "`visual_type`, `layout_theme` (dark_navy | warm_paper | charcoal_grid), "
                 "`camera`, `transition`, `sfx_tag`, and `callout_text` (a crisp 2-4 word on-screen highlight pill).\n"
-                "3. Never assign the same `camera`, `transition`, or `layout_theme` to consecutive beats/scenes.\n"
-                "4. Keep silent `chapter_card` scenes unchanged (`visual_type: chapter_card`, `callout_text: \"\"`, `sfx_tag: typewriter`).\n"
-                'Return strict JSON: {"subtitle_style": "...", "scenes": [{"scene_id": "...", "camera": "...", "transition": "...", "sfx_tag": "...", '
-                '"layout_theme": "...", "visual_type": "...", "callout_text": "...", '
-                '"beats": [{"beat_id": "...", "visual_type": "...", "layout_theme": "...", "camera": "...", "transition": "...", "sfx_tag": "...", "callout_text": "..."}]}]}'
+                "3. When Style is Auto, blend `html_motion` (20-30% of beats for hooks, mechanisms, stats, timelines), `2d_animation` for abstract concepts, and `documentary` for evidence.\n"
+                "4. Never assign the same `camera`, `transition`, or `layout_theme` to consecutive beats/scenes.\n"
+                "5. Keep silent `chapter_card` scenes unchanged (`visual_type: chapter_card`, `callout_text: \"\"`, `sfx_tag: typewriter`).\n"
+                'Return strict JSON: {"subtitle_style": "...", "primary_style": "...", "scenes": [{"scene_id": "...", "camera": "...", "transition": "...", "sfx_tag": "...", '
+                '"layout_theme": "...", "visual_type": "...", "scene_style": "...", "callout_text": "...", '
+                '"beats": [{"beat_id": "...", "visual_type": "...", "scene_style": "...", "layout_theme": "...", "camera": "...", "transition": "...", "sfx_tag": "...", "callout_text": "..."}]}]}'
             )
             try:
                 batch_res = self.llm.generate_json(

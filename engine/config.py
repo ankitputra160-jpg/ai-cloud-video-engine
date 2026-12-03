@@ -12,6 +12,7 @@ MAX_DURATION_SECONDS = 1500  # 25 minutes max runtime
 MIN_DURATION_SECONDS = 10
 
 SUPPORTED_STYLES: Tuple[str, ...] = (
+    "Auto",
     "Documentary",
     "2D Animation",
     "Vox Explainer",
@@ -19,6 +20,33 @@ SUPPORTED_STYLES: Tuple[str, ...] = (
     "Scientific",
     "Biographical",
 )
+
+
+def infer_primary_style_for_topic(topic: str, resolution: str = "1080p") -> str:
+    """Infer the best primary documentary tone from topic keywords & aspect ratio."""
+    low = (topic or "").lower()
+    if any(k in low for k in (
+        "constitution", "article", "history", "historical", "war", "ancient",
+        "empire", "king", "independence", "1947", "1950", "delimitation", "इतिहास",
+        "संविधान", "अनुच्छेद", "साम्राज्य", "युद्ध", "आजादी",
+    )):
+        return "Historical"
+    if any(k in low for k in (
+        "science", "scientific", "space", "nasa", "isro", "quantum", "physics",
+        "biology", "rocket", "planet", "black hole", "विज्ञान", "अंतरिक्ष",
+    )):
+        return "Scientific"
+    if any(k in low for k in (
+        "biography", "biographical", "life story", "founder", "ambedkar",
+        "gandhi", "bose", "kalam", "जीवनी", "कहानी",
+    )):
+        return "Biographical"
+    if resolution == "shorts" or any(k in low for k in (
+        "scam", "fraud", "upi", "cyber", "budget", "bill", "tax", "explained",
+        "how ", "why ", "क्यों", "कैसे", "बिल", "घोटाला", "नुकसान", "फायदे",
+    )):
+        return "Vox Explainer"
+    return "Documentary"
 
 SUPPORTED_SUBTITLE_STYLES: Tuple[str, ...] = (
     "auto",
@@ -191,6 +219,9 @@ class PipelineConfig:
         elif self.duration > MAX_DURATION_SECONDS:
             self.duration = MAX_DURATION_SECONDS
 
+        if (self.style or "").strip().lower() == "auto":
+            self.style = "Auto"
+
         self.language = self.language.lower()
         if self.language not in ("en", "hi"):
             self.language = "en"
@@ -274,8 +305,20 @@ class PipelineConfig:
         return cleaned[:150].strip() or "General Documentary"
 
     @property
+    def is_auto_style(self) -> bool:
+        """Return True when Auto Hybrid style mixing is active."""
+        return (self.style or "").strip().lower() == "auto"
+
+    @property
+    def resolved_primary_style(self) -> str:
+        """Resolve Auto style into concrete primary tone from topic while keeping 'Auto' hybrid enabled."""
+        if self.is_auto_style:
+            return infer_primary_style_for_topic(self.topic, self.resolution)
+        return self.style
+
+    @property
     def is_2d_style(self) -> bool:
-        """Return True when 2D Animation or Vox Explainer production mode is active."""
+        """Return True when explicit 2D Animation or Vox Explainer production mode is active."""
         s = self.style.lower()
         return "2d" in s or "vox" in s or "explainer" in s
 

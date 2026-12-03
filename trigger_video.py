@@ -168,7 +168,7 @@ def main():
     parser.add_argument("--language", default="en", choices=["en", "hi"], help="Narration language (en / hi)")
     parser.add_argument("--duration", type=int, default=60, help="Target duration in seconds (10 to 1500 / 25 min)")
     parser.add_argument("--resolution", default="1080p", choices=["1080p", "4k", "720p", "shorts"], help="Video resolution")
-    parser.add_argument("--style", default="Documentary", help="Style (Documentary, 2D Animation, Vox Explainer, Historical, Scientific)")
+    parser.add_argument("--style", default="Auto", help="Style (Auto, Documentary, 2D Animation, Vox Explainer, Historical, Scientific, Biographical)")
     parser.add_argument("--subtitle-style", default="auto", choices=["auto", "karaoke_word_highlight", "cinematic_clean_box", "bold_impact_pop", "yellow_documentary_classic", "minimal_lower_third", "ass_karaoke", "glow_karaoke", "pill_box", "srt_classic"], help="Subtitle style preset")
     parser.add_argument("--voice-engine", default="auto", choices=["auto", "voicestudio", "fish", "sarvam", "cartesia", "elevenlabs", "omnivoice", "indicf5", "qwen3_tts", "piper", "edge"], help="Cloud/Open-source voice engine")
     parser.add_argument("--llm-mode", default="auto", choices=["auto", "openai", "apinex", "github_models", "groq", "cerebras", "gemini", "deterministic"], help="Script LLM mode")

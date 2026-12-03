@@ -17,6 +17,7 @@ from engine.assets.ai_gpu_visuals import FluxStillGenerator, LtxVideoGenerator
 from engine.assets.ai_visuals import CinematicMotionVisualProvider
 from engine.assets.archive_org import InternetArchiveProvider
 from engine.assets.base import VisualAssetProvider
+from engine.assets.html_motion import HtmlMotionGenerator
 from engine.assets.mixkit import MixkitVideoProvider
 from engine.assets.motion import animate_image_to_video
 from engine.assets.nasa import NasaMediaProvider
@@ -29,6 +30,7 @@ from engine.assets.pollinations import PollinationsAIProvider
 from engine.assets.qc_visual import SemanticClipChecker, validate_visual_dimensions
 from engine.assets.wikimedia import WikimediaCommonsProvider
 from engine.config import PipelineConfig
+from engine.llm_client import UnifiedLLMClient
 from engine.renderer.ffmpeg_utils import get_duration
 from engine.storyboard import StoryboardManifest
 
@@ -36,10 +38,22 @@ logger = logging.getLogger("assets.manager")
 
 
 class VisualAssetManager:
-    def __init__(self, config: PipelineConfig):
+    def __init__(self, config: PipelineConfig, llm_client: Optional[UnifiedLLMClient] = None):
         self.config = config
         w, h, fps = config.profile.width, config.profile.height, config.profile.fps
         hf_tok = getattr(config, "hf_token", None)
+        self.llm_client = llm_client or UnifiedLLMClient(
+            llm_mode=config.llm_mode,
+            openai_api_keys=getattr(config, "openai_api_keys", None),
+            openai_base_url=getattr(config, "openai_base_url", None),
+            apinex_api_keys=getattr(config, "apinex_api_keys", None),
+            apinex_base_url=getattr(config, "apinex_base_url", None),
+            github_token=getattr(config, "github_token", None),
+            gemini_api_key=config.gemini_api_key,
+            groq_api_key=config.groq_api_key,
+            cerebras_api_keys=getattr(config, "cerebras_api_keys", None),
+            hf_token=hf_tok,
+        )
 
         self.pib = PIBIndiaProvider(timeout=config.http_timeout, width=w, height=h, fps=fps)
         self.mixkit = MixkitVideoProvider(timeout=max(20, config.http_timeout), width=w, height=h, fps=fps)
@@ -52,6 +66,7 @@ class VisualAssetManager:
         self.pollinations = PollinationsAIProvider(timeout=max(20, config.http_timeout), width=w, height=h, fps=fps)
         self.motion_gen = CinematicMotionVisualProvider(width=w, height=h, fps=fps)
         self.card_gen = InvestigativeCardGenerator(width=w, height=h, fps=fps)
+        self.html_motion_gen = HtmlMotionGenerator(width=w, height=h, fps=fps, llm_client=self.llm_client)
 
         self.clip_qc = SemanticClipChecker()
         self.flux_gen = FluxStillGenerator(hf_token=hf_tok, width=w, height=h, fps=fps)
@@ -114,8 +129,13 @@ class VisualAssetManager:
                 b_id = beat.get("beat_id", f"{scene.scene_id}_b{b_idx + 1}")
                 beat_raw = os.path.join(self.assets_dir, f"raw_{b_id}.mp4")
                 beat_norm = os.path.join(self.assets_dir, f"norm_{b_id}.mp4")
-                vtype = str(beat.get("visual_type", "real_photo"))
+                vtype = str(beat.get("visual_type", "real_photo")).lower()
+                beat_style = str(beat.get("scene_style") or "").strip().lower()
                 b_dur = float(beat.get("duration", scene.duration))
+                is_2d_beat = (
+                    False if beat_style == "documentary"
+                    else (beat_style in ("2d_animation", "vox_explainer") or self.config.is_2d_style)
+                )
 
                 if os.path.exists(beat_norm) and os.path.getsize(beat_norm) > 5000:
                     beat["asset_path"] = beat_norm
@@ -159,6 +179,31 @@ class VisualAssetManager:
                         self._safe_remove(direct)
                         beat["asset_path"] = beat_norm
                         scene.asset_source = "curated_archival_media"
+                        continue
+
+                # 1.5 Dynamic Python + HTML/CSS/SVG Motion Graphics Generator (Playwright frame-stepping)
+                if (vtype == "html_motion" or beat_style == "html_motion") and vtype not in (
+                    "chapter_card", "news_card", "tweet_card", "quote_card",
+                ):
+                    html_res = self.html_motion_gen.render_motion_clip(
+                        beat_raw,
+                        topic=manifest.topic,
+                        narration=scene.narration,
+                        callout_text=str(beat.get("callout_text", "")),
+                        headline=str(beat.get("headline") or scene.title),
+                        language=self.config.language,
+                        duration=b_dur,
+                        template_hint=str(beat.get("html_template", "")),
+                        beat_index=s_idx + b_idx,
+                        card_gen=self.card_gen,
+                        motion_gen=self.motion_gen,
+                        camera=str(beat.get("camera", scene.camera)),
+                        date_badge=str(beat.get("date_badge") or scene.on_screen_date),
+                    )
+                    if html_res and os.path.exists(html_res):
+                        self._normalize_clip(html_res, beat_norm, b_dur)
+                        self._safe_remove(html_res)
+                        beat["asset_path"] = beat_norm
                         continue
 
                 # 2. Python-to-Video / Playwright / libass 2D Investigative, Live News & Chapter Cards
@@ -211,8 +256,16 @@ class VisualAssetManager:
                         beat["asset_path"] = beat_norm
                         continue
 
-                if vtype in ("ai_image", "hero_ltx_i2v") or self.config.is_2d_style:
-                    pending_ai_stills.append({"scene": scene, "beat": beat, "raw": beat_raw, "norm": beat_norm, "seed": 100 + s_idx * 10 + b_idx})
+                if vtype in ("ai_image", "hero_ltx_i2v") or is_2d_beat:
+                    if beat_style == "2d_animation" and "2d" not in str(beat.get("ai_prompt") or "").lower():
+                        beat["ai_prompt"] = (
+                            "vibrant 2D editorial documentary illustration, clean vector and textured paper style, "
+                            f"{beat.get('ai_prompt') or scene.ai_prompt}"
+                        )
+                    pending_ai_stills.append({
+                        "scene": scene, "beat": beat, "raw": beat_raw, "norm": beat_norm,
+                        "seed": 100 + s_idx * 10 + b_idx, "is_2d": is_2d_beat,
+                    })
                     continue
 
                 # 4. Real archival / CC0 photo retrieval + Dimension QC + OpenCLIP QC
@@ -269,7 +322,7 @@ class VisualAssetManager:
                     camera=beat.get("camera", scene.camera), date_badge=beat.get("date_badge", ""), seed=item["seed"],
                     callout_text=b_callout, layout_theme=b_theme,
                 )
-            if not res and not self.config.is_2d_style:
+            if not res and not bool(item.get("is_2d", self.config.is_2d_style)):
                 short_q = self._distill_stock_queries(str(beat.get("query") or scene.title))
                 if short_q:
                     res = self.mixkit.fetch_video(short_q, raw_path, min_duration=b_dur, used_urls=used_urls)

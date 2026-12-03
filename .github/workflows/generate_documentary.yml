@@ -32,9 +32,10 @@ on:
       style:
         description: 'Documentary Tone & Style'
         required: true
-        default: 'Documentary'
+        default: 'Auto'
         type: choice
         options:
+          - Auto
           - Documentary
           - 2D Animation
           - Vox Explainer

@@ -48,7 +48,7 @@ _INTENT_SYSTEM_PROMPT = (
     '  "topic": "<clean concise video topic or empty>",\n'
     '  "language": "hi | en",\n'
     '  "duration": 90,\n'
-    '  "style": "Documentary | 2D Animation | Vox Explainer | Historical | Scientific | Biographical",\n'
+    '  "style": "Auto | Documentary | 2D Animation | Vox Explainer | Historical | Scientific | Biographical",\n'
     '  "subtitle_style": "auto | karaoke_word_highlight | cinematic_clean_box | bold_impact_pop | yellow_documentary_classic | minimal_lower_third",\n'
     '  "voice_engine": "auto | voicestudio | omnivoice | fish | sarvam | edge",\n'
     '  "run_id": "",\n'
@@ -301,9 +301,9 @@ def _handle_natural_language(
     except Exception:
         dur_int = 45 if intent == "make_short" else 90
 
-    style = str(parsed.get("style", "Documentary")).strip()
+    style = str(parsed.get("style", "Auto")).strip()
     if style not in SUPPORTED_STYLES:
-        style = "Vox Explainer" if intent == "make_short" else "Documentary"
+        style = "Vox Explainer" if intent == "make_short" else "Auto"
 
     sub_style = str(parsed.get("subtitle_style", "auto")).strip()
     if sub_style not in SUPPORTED_SUBTITLE_STYLES:
@@ -428,7 +428,7 @@ def handle_command(
             "language": lang,
             "duration": dur or "90",
             "resolution": "1080p",
-            "style": "Documentary",
+            "style": "Auto",
             "subtitle_style": "auto",
             "voice_engine": "auto",
             "llm_mode": "auto",
@@ -474,7 +474,7 @@ def handle_command(
             "language": lang,
             "duration": dur or "60",
             "resolution": "shorts" if "short" in arg.lower() else "1080p",
-            "style": "Documentary",
+            "style": "Auto",
             "subtitle_style": "auto",
             "voice_engine": "auto",
             "llm_mode": "auto",

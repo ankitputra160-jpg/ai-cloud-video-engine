@@ -141,7 +141,7 @@ class DocumentaryPipeline:
             writer = ScriptWriter(
                 language=self.config.language,
                 words_per_minute=self.config.voice_settings.get("words_per_minute", 130),
-                style=self.config.style,
+                style=self.config.resolved_primary_style,
                 gemini_api_key=self.config.gemini_api_key,
                 groq_api_key=self.config.groq_api_key,
                 hf_token=self.config.hf_token,
@@ -238,7 +238,7 @@ class DocumentaryPipeline:
         # STAGE E: Hybrid Visual Retrieval, OpenCLIP QC, Cards, FLUX & Hero LTX I2V
         # -------------------------------------------------------------
         logger.info("\n--- STAGE E: Hybrid Visual Asset Pipeline & OpenCLIP QC ---")
-        asset_manager = VisualAssetManager(self.config)
+        asset_manager = VisualAssetManager(self.config, llm_client=llm_client)
         manifest = asset_manager.retrieve_assets_for_storyboard(manifest)
         manifest.save_json(manifest_path)
         self.checkpoint.mark_stage_done("visual_assets", manifest_path)
@@ -425,7 +425,7 @@ def main():
     load_dotenv_file()
     parser = argparse.ArgumentParser(description="AI Documentary Production Engine v6.0")
     parser.add_argument("--topic", default="The History of Electric Vehicles", help="Documentary subject or 'auto' for trending discovery")
-    parser.add_argument("--style", default="Documentary", help="Visual/Narrative style")
+    parser.add_argument("--style", default="Auto", help="Visual/Narrative style (Auto, Documentary, 2D Animation, Vox Explainer, Historical, Scientific, Biographical)")
     parser.add_argument("--duration", type=int, default=60, help="Target duration in seconds (10 - 1500)")
     parser.add_argument("--language", default="en", choices=["en", "hi"], help="Narration language")
     parser.add_argument("--resolution", default="1080p", choices=["1080p", "4k", "720p", "shorts", "9:16"], help="Output resolution")

@@ -78,6 +78,7 @@ def animate_image_to_video(
     add_film_grain: bool = True,
     callout_text: str = "",
     layout_theme: str = "dark_navy",
+    sub_topic_title: str = "",
     enable_multilayer: bool = True,
 ) -> Optional[str]:
     """Animate still images through Multi-Layer Documentary Compositor (animated grid,
@@ -101,6 +102,7 @@ def animate_image_to_video(
             date_badge=date_badge,
             callout_text=callout_text,
             layout_theme=layout_theme,
+            sub_topic_title=sub_topic_title,
             add_film_grain=add_film_grain,
             timeout=timeout,
             img_w=img_w,

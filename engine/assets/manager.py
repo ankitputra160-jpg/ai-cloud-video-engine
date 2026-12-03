@@ -95,6 +95,8 @@ class VisualAssetManager:
         used_urls: Set[str] = set()
         pending_ai_stills: List[Dict[str, Any]] = []
         pending_hero_i2v: List[Dict[str, Any]] = []
+        last_sub_topic: str = ""
+        chapter_card_counter: int = 0
 
         # ------------------------------------------------------------------
         # STAGE 3: Curated + Watermark-Free Stock + OpenCLIP QC + Cards
@@ -121,6 +123,9 @@ class VisualAssetManager:
                     "headline": getattr(scene, "news_headline", "") or scene.title,
                     "source": getattr(scene, "news_source", "") or "Public Record",
                     "date_badge": scene.on_screen_date,
+                    "part_number": getattr(scene, "part_number", 0),
+                    "part_title": getattr(scene, "part_title", ""),
+                    "sub_topic_title": getattr(scene, "sub_topic_title", ""),
                 }
             ]
             scene.visual_beats = beats
@@ -136,6 +141,19 @@ class VisualAssetManager:
                     False if beat_style == "documentary"
                     else (beat_style in ("2d_animation", "vox_explainer") or self.config.is_2d_style)
                 )
+
+                # Track Main Part vs Sub-Topic transitions for sleek corner Sub-Topic Pill Badge
+                if vtype == "chapter_card":
+                    last_sub_topic = ""
+                    sub_topic_badge = ""
+                else:
+                    beat_sub = str(beat.get("sub_topic_title") or getattr(scene, "sub_topic_title", "") or "").strip()
+                    if beat_sub and beat_sub != last_sub_topic:
+                        sub_topic_badge = beat_sub
+                        last_sub_topic = beat_sub
+                    else:
+                        sub_topic_badge = ""
+                beat["sub_topic_badge"] = sub_topic_badge
 
                 if os.path.exists(beat_norm) and os.path.getsize(beat_norm) > 5000:
                     beat["asset_path"] = beat_norm
@@ -157,7 +175,7 @@ class VisualAssetManager:
                         layout_theme=str(beat.get("layout_theme", "dark_navy")),
                     )
                     if anim_local and os.path.exists(anim_local):
-                        self._normalize_clip(anim_local, beat_norm, b_dur)
+                        self._normalize_clip(anim_local, beat_norm, b_dur, sub_topic_badge=sub_topic_badge)
                         self._safe_remove(anim_local)
                         beat["asset_path"] = beat_norm
                         continue
@@ -175,38 +193,46 @@ class VisualAssetManager:
                         layout_theme=str(beat.get("layout_theme", "dark_navy")),
                     )
                     if direct and validate_visual_dimensions(direct, min_width=640, min_height=360):
-                        self._normalize_clip(direct, beat_norm, b_dur)
+                        self._normalize_clip(direct, beat_norm, b_dur, sub_topic_badge=sub_topic_badge)
                         self._safe_remove(direct)
                         beat["asset_path"] = beat_norm
                         scene.asset_source = "curated_archival_media"
                         continue
 
-                # 1.5 Dynamic Python + HTML/CSS/SVG Motion Graphics Generator (Playwright frame-stepping)
-                if (vtype == "html_motion" or beat_style == "html_motion") and vtype not in (
-                    "chapter_card", "news_card", "tweet_card", "quote_card",
+                # 1.5 AI-First Dynamic Python + HTML/CSS/SVG Generator (chapter_card, html_motion, bespoke explainers)
+                if vtype == "chapter_card" or (
+                    (vtype == "html_motion" or beat_style == "html_motion")
+                    and vtype not in ("news_card", "tweet_card", "quote_card")
                 ):
+                    idx_for_tpl = chapter_card_counter if vtype == "chapter_card" else (s_idx + b_idx)
+                    if vtype == "chapter_card":
+                        chapter_card_counter += 1
                     html_res = self.html_motion_gen.render_motion_clip(
                         beat_raw,
                         topic=manifest.topic,
-                        narration=scene.narration,
-                        callout_text=str(beat.get("callout_text", "")),
-                        headline=str(beat.get("headline") or scene.title),
+                        narration="" if vtype == "chapter_card" else scene.narration,
+                        callout_text="" if vtype == "chapter_card" else str(beat.get("callout_text", "")),
+                        headline=str(beat.get("part_title") or beat.get("headline") or scene.title),
                         language=self.config.language,
                         duration=b_dur,
                         template_hint=str(beat.get("html_template", "")),
-                        beat_index=s_idx + b_idx,
+                        beat_index=idx_for_tpl,
                         card_gen=self.card_gen,
                         motion_gen=self.motion_gen,
                         camera=str(beat.get("camera", scene.camera)),
                         date_badge=str(beat.get("date_badge") or scene.on_screen_date),
+                        card_type="chapter_card" if vtype == "chapter_card" else "",
+                        mood=scene.bgm_mood,
+                        source="Chapter Break" if vtype == "chapter_card" else str(beat.get("source") or ""),
+                        part_number=int(beat.get("part_number") or getattr(scene, "part_number", 0) or 0),
                     )
                     if html_res and os.path.exists(html_res):
-                        self._normalize_clip(html_res, beat_norm, b_dur)
+                        self._normalize_clip(html_res, beat_norm, b_dur, sub_topic_badge=sub_topic_badge)
                         self._safe_remove(html_res)
                         beat["asset_path"] = beat_norm
                         continue
 
-                # 2. Python-to-Video / Playwright / libass 2D Investigative, Live News & Chapter Cards
+                # 2. Python-to-Video / Playwright Live Capture / 15-Template & ASS Cards
                 if vtype in (
                     "news_card", "tweet_card", "logo_card", "counter_card",
                     "quote_card", "map_card", "stat_card", "phone_call_card",
@@ -237,21 +263,24 @@ class VisualAssetManager:
                     if portrait_file:
                         self._safe_remove(portrait_file)
                     if card_res and os.path.exists(card_res):
-                        self._normalize_clip(card_res, beat_norm, b_dur)
+                        self._normalize_clip(card_res, beat_norm, b_dur, sub_topic_badge=sub_topic_badge)
                         self._safe_remove(card_res)
                         beat["asset_path"] = beat_norm
                         continue
 
                 # 3. Defer pure AI Still & Hero I2V beats to dedicated GPU Stages 4 & 5
                 if vtype == "hero_ltx_i2v" and getattr(self.config, "enable_ai_video", True) and self.ltx_gen.is_available():
-                    pending_hero_i2v.append({"scene": scene, "beat": beat, "raw": beat_raw, "norm": beat_norm, "seed": 200 + s_idx * 10 + b_idx})
+                    pending_hero_i2v.append({
+                        "scene": scene, "beat": beat, "raw": beat_raw, "norm": beat_norm,
+                        "seed": 200 + s_idx * 10 + b_idx, "sub_topic_badge": sub_topic_badge,
+                    })
                     continue
 
                 if vtype == "real_video":
                     vid_queries = ([str(beat.get("query"))] if beat.get("query") else []) + list(scene.footage_queries)
                     found_vid = self.mixkit.fetch_video(vid_queries, beat_raw, min_duration=b_dur, used_urls=used_urls)
                     if found_vid:
-                        self._normalize_clip(found_vid, beat_norm, b_dur)
+                        self._normalize_clip(found_vid, beat_norm, b_dur, sub_topic_badge=sub_topic_badge)
                         self._safe_remove(found_vid)
                         beat["asset_path"] = beat_norm
                         continue
@@ -264,7 +293,7 @@ class VisualAssetManager:
                         )
                     pending_ai_stills.append({
                         "scene": scene, "beat": beat, "raw": beat_raw, "norm": beat_norm,
-                        "seed": 100 + s_idx * 10 + b_idx, "is_2d": is_2d_beat,
+                        "seed": 100 + s_idx * 10 + b_idx, "is_2d": is_2d_beat, "sub_topic_badge": sub_topic_badge,
                     })
                     continue
 
@@ -286,12 +315,15 @@ class VisualAssetManager:
                     layout_theme=str(beat.get("layout_theme", "dark_navy")),
                 )
                 if found_real:
-                    self._normalize_clip(found_real, beat_norm, b_dur)
+                    self._normalize_clip(found_real, beat_norm, b_dur, sub_topic_badge=sub_topic_badge)
                     self._safe_remove(found_real)
                     beat["asset_path"] = beat_norm
                 else:
                     # Fallback cleanly to FLUX/AI stage
-                    pending_ai_stills.append({"scene": scene, "beat": beat, "raw": beat_raw, "norm": beat_norm, "seed": 300 + s_idx * 10 + b_idx})
+                    pending_ai_stills.append({
+                        "scene": scene, "beat": beat, "raw": beat_raw, "norm": beat_norm,
+                        "seed": 300 + s_idx * 10 + b_idx, "sub_topic_badge": sub_topic_badge,
+                    })
 
         # Unload OpenCLIP before FLUX & LTX load (Stage-Gate VRAM=0)
         self.clip_qc.unload()
@@ -346,7 +378,7 @@ class VisualAssetManager:
                     callout_text=b_callout, layout_theme=b_theme,
                 )
             if res and os.path.exists(res):
-                self._normalize_clip(res, norm_path, b_dur)
+                self._normalize_clip(res, norm_path, b_dur, sub_topic_badge=str(item.get("sub_topic_badge", "")))
                 self._safe_remove(res)
                 beat["asset_path"] = norm_path
 
@@ -384,7 +416,11 @@ class VisualAssetManager:
             if res and os.path.exists(res):
                 # Smoothly slow down 3.0s LTX I2V clip to match beat duration (avoid abrupt loop cut)
                 raw_dur = get_duration(res) or 3.0
-                self._normalize_clip(res, norm_path, b_dur, smooth_stretch_from=raw_dur)
+                self._normalize_clip(
+                    res, norm_path, b_dur,
+                    smooth_stretch_from=raw_dur,
+                    sub_topic_badge=str(h_item.get("sub_topic_badge", "")),
+                )
                 self._safe_remove(res)
                 beat["asset_path"] = norm_path
         self.ltx_gen.unload()
@@ -503,9 +539,14 @@ class VisualAssetManager:
             self._normalize_clip(beat_files[0], output_path, exact_duration)
 
     def _normalize_clip(
-        self, input_path: str, output_path: str, target_duration: float, smooth_stretch_from: Optional[float] = None
+        self,
+        input_path: str,
+        output_path: str,
+        target_duration: float,
+        smooth_stretch_from: Optional[float] = None,
+        sub_topic_badge: str = "",
     ):
-        """Normalize resolution, exact FPS, pixel format, and 0.001s Audio-First target duration."""
+        """Normalize resolution, exact FPS, pixel format, 0.001s duration, and optional Sub-Topic pill badge."""
         prof = self.config.profile
         pts_prefix = ""
         use_loop = True
@@ -515,11 +556,28 @@ class VisualAssetManager:
             if ratio * smooth_stretch_from >= target_duration - 0.05:
                 use_loop = False
 
+        sub_ass_path = output_path + ".subtopic.ass"
+        sub_overlay_vf = ""
+        if sub_topic_badge:
+            from engine.assets.compositor import _build_editorial_callout_ass
+            from engine.text.devanagari import get_fonts_dir
+
+            if _build_editorial_callout_ass(
+                sub_ass_path,
+                target_duration,
+                prof.width,
+                prof.height,
+                sub_topic_title=sub_topic_badge,
+            ):
+                fdir = os.path.abspath(get_fonts_dir()).replace("\\", "/").replace(":", "\\:")
+                e_ass = os.path.abspath(sub_ass_path).replace("\\", "/").replace(":", "\\:")
+                sub_overlay_vf = f",ass='{e_ass}':fontsdir='{fdir}'"
+
         vf = (
             f"{pts_prefix}"
             f"scale={prof.width}:{prof.height}:force_original_aspect_ratio=decrease,"
             f"pad={prof.width}:{prof.height}:(ow-iw)/2:(oh-ih)/2:#0F172A,"
-            f"fps={prof.fps},setsar=1,format=yuv420p"
+            f"fps={prof.fps},setsar=1{sub_overlay_vf},format=yuv420p"
         )
         cmd = ["ffmpeg", "-y", "-loglevel", "error"]
         if use_loop:
@@ -533,6 +591,7 @@ class VisualAssetManager:
             "-an", output_path,
         ])
         res = subprocess.run(cmd, capture_output=True, text=True)
+        self._safe_remove(sub_ass_path)
         if res.returncode != 0:
             logger.error(f"FFmpeg normalization failed for {input_path}: {res.stderr[-250:]}")
             emergency_cmd = [

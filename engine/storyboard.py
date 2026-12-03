@@ -59,6 +59,13 @@ class SceneDefinition:
     pause_after_sec: float = 0.0
     visual_beats: List[Dict[str, Any]] = field(default_factory=list)
 
+    # Hierarchical narrative outline + situational SFX metadata
+    part_number: int = 0
+    part_title: str = ""
+    sub_topic_title: str = ""
+    question_to_answer: str = ""
+    sfx_query: str = ""
+
     # Asset & Word-Timing tracking populated during Audio-First & Visual stages
     subtitle_style: str = ""
     pacing_mode: str = "standard"
@@ -171,15 +178,158 @@ class StoryboardEngine:
         return min(120, max(6, round(target_duration / 13)))
 
     @classmethod
-    def plan_structure(cls, dossier: Any, target_duration: int, num_scenes: Optional[int] = None) -> List[Dict[str, Any]]:
-        """Structure-First Beat Planner (runs BEFORE ScriptWriter so voiceover introduces exact visuals/tweets/dates)."""
-        n = num_scenes or cls.compute_scene_count(target_duration)
-        base_sec = target_duration / max(1, n)
+    def plan_structure(
+        cls,
+        dossier: Any,
+        target_duration: int,
+        num_scenes: Optional[int] = None,
+        outline: Optional[Any] = None,
+    ) -> List[Dict[str, Any]]:
+        """Structure-First Beat Planner driven by StoryOutlinePlanner (Main Parts + Sub-Topics)."""
         facts = getattr(dossier, "key_facts", None) or [getattr(dossier, "summary", "")]
         news_items = getattr(dossier, "news_items", None) or []
         quotes = getattr(dossier, "verified_quotes", None) or []
         timeline = getattr(dossier, "timeline", None) or []
         entities = getattr(dossier, "entities", None) or [getattr(dossier, "english_title", "") or getattr(dossier, "topic", "")]
+
+        if outline is None and num_scenes is None:
+            from engine.outline import StoryOutlinePlanner
+            from engine.text.devanagari import contains_devanagari
+
+            sample_txt = " ".join([str(getattr(dossier, "title", "")), str(facts[0] if facts else "")])
+            lang_guess = "hi" if contains_devanagari(sample_txt) else "en"
+            outline = StoryOutlinePlanner(language=lang_guess).plan_outline(dossier, target_duration)
+
+        if outline is not None and getattr(outline, "main_parts", None) and num_scenes is None:
+            plan: List[Dict[str, Any]] = []
+            parts = list(outline.main_parts)
+            total_sub = sum(len(p.sub_topics) for p in parts) or 1
+            base_sec = target_duration / max(1, total_sub)
+            beat_seq = 0
+            placed_tweet = False
+            placed_news = False
+
+            for p_idx, part in enumerate(parts):
+                if target_duration >= 45:
+                    plan.append({
+                        "index": len(plan),
+                        "visual_type": "chapter_card",
+                        "target_seconds": 2.8,
+                        "date_badge": "",
+                        "entity": str(entities[p_idx % len(entities)] if entities else ""),
+                        "headline": part.part_title,
+                        "source": "Chapter Break",
+                        "news_url": "",
+                        "quote_speaker": "",
+                        "quote_handle": "",
+                        "highlight_phrase": "",
+                        "stat_value": "",
+                        "pause_after_sec": 0.0,
+                        "is_archive_quote": False,
+                        "part_number": part.part_number,
+                        "part_title": part.part_title,
+                        "sub_topic_title": "",
+                        "question_to_answer": "",
+                        "mood": part.visual_mood or "focused",
+                    })
+
+                for s_idx, sub in enumerate(part.sub_topics):
+                    fact = str(facts[beat_seq % len(facts)] if facts else "")
+                    entity = str(entities[beat_seq % len(entities)] if entities else "")
+                    date_tag = str(timeline[beat_seq % len(timeline)].get("year", "") if (timeline and beat_seq % 2 == 1) else "")
+                    stat_match = re.search(
+                        r"(₹\s*[\d,.]+\s*(?:Cr|Lakh|करोड़|लाख)?|\$[\d,.]+\s*[BMK]?|\d+(?:\.\d+)?%|\d{4})",
+                        fact,
+                        re.IGNORECASE,
+                    )
+                    stat_val = stat_match.group(0).strip() if stat_match else ""
+
+                    visual_type = str(getattr(sub, "suggested_visual_type", "") or "real_photo").strip().lower()
+                    if beat_seq == 0:
+                        visual_type = "hero_ltx_i2v"
+                    elif quotes and not placed_tweet and (visual_type == "tweet_card" or beat_seq >= 1):
+                        visual_type = "tweet_card"
+                        placed_tweet = True
+                    elif news_items and not placed_news and (visual_type == "news_card" or beat_seq >= 2):
+                        visual_type = "news_card"
+                        placed_news = True
+
+                    headline = ""
+                    source = ""
+                    news_url = ""
+                    speaker = ""
+                    handle = ""
+                    highlight_phrase = ""
+                    pause_after = 0.0
+
+                    if visual_type in ("tweet_card", "quote_card") and quotes:
+                        q = quotes[beat_seq % len(quotes)]
+                        speaker = str(q.get("speaker") or entity or "Verified Source")
+                        clean_sp = re.sub(r"[^a-zA-Z0-9]", "", speaker.lower())[:16] or "official"
+                        handle = f"@{clean_sp}"
+                        headline = str(q.get("quote") or fact)
+                        highlight_phrase = " ".join(headline.split()[:6])
+                        source = "X (Twitter)" if visual_type == "tweet_card" else speaker
+                        pause_after = 1.2 if max(base_sec, float(sub.target_sec)) >= 8.0 else 0.0
+                    elif visual_type == "news_card" and news_items:
+                        ni = news_items[beat_seq % len(news_items)]
+                        headline = str(ni.get("headline") or fact)
+                        source = str(ni.get("source") or "Press Record")
+                        news_url = str(ni.get("url") or "")
+                        date_tag = str(ni.get("date") or date_tag)
+                        highlight_phrase = " ".join(headline.split()[:6])
+                        pause_after = 1.1 if max(base_sec, float(sub.target_sec)) >= 8.0 else 0.0
+                    elif visual_type == "counter_card":
+                        if not stat_val:
+                            stat_val = "100%"
+                        headline = fact
+                        highlight_phrase = stat_val
+                    elif visual_type == "logo_card":
+                        headline = fact
+                    else:
+                        headline = sub.sub_title or fact
+
+                    target_s = float(getattr(sub, "target_sec", 0.0) or base_sec)
+                    if visual_type in ("tweet_card", "news_card", "quote_card") and target_duration >= 25:
+                        target_s = max(target_s, 5.5)
+
+                    plan.append({
+                        "index": len(plan),
+                        "visual_type": visual_type,
+                        "target_seconds": round(target_s, 3),
+                        "date_badge": date_tag,
+                        "entity": entity,
+                        "headline": headline,
+                        "source": source,
+                        "news_url": news_url,
+                        "quote_speaker": speaker,
+                        "quote_handle": handle,
+                        "highlight_phrase": highlight_phrase or (" ".join(fact.split()[:5]) if fact else ""),
+                        "stat_value": stat_val,
+                        "pause_after_sec": pause_after,
+                        "is_archive_quote": visual_type in ("tweet_card", "quote_card"),
+                        "part_number": part.part_number,
+                        "part_title": part.part_title,
+                        "sub_topic_title": sub.sub_title,
+                        "question_to_answer": sub.question_to_answer,
+                        "mood": part.visual_mood or "curious",
+                    })
+                    beat_seq += 1
+
+            # Normalize non-chapter-card durations cleanly to match target_duration
+            sum_s = sum(p["target_seconds"] for p in plan) or target_duration
+            if abs(sum_s - target_duration) > 0.5:
+                fixed_s = sum(p["target_seconds"] for p in plan if p.get("visual_type") == "chapter_card")
+                flex_s = sum(p["target_seconds"] for p in plan if p.get("visual_type") != "chapter_card") or target_duration
+                rem_target = max(flex_s * 0.5, target_duration - fixed_s)
+                ratio = rem_target / flex_s
+                for p in plan:
+                    if p.get("visual_type") != "chapter_card":
+                        p["target_seconds"] = round(max(2.5, p["target_seconds"] * ratio), 3)
+            return plan
+
+        n = num_scenes or cls.compute_scene_count(target_duration)
+        base_sec = target_duration / max(1, n)
 
         plan: List[Dict[str, Any]] = []
         for idx in range(n):
@@ -306,7 +456,8 @@ class StoryboardEngine:
 
             if str(getattr(chapter, "visual_type", "")).lower() == "chapter_card":
                 card_dur = round(max(2.5, min(3.0, float(chapter.target_seconds or 2.8))), 3)
-                chap_title = chapter.news_headline or chapter.title
+                chap_title = chapter.part_title or chapter.news_headline or chapter.title
+                p_num = int(getattr(chapter, "part_number", 0) or 0)
                 scenes.append(SceneDefinition(
                     scene_id=scene_id,
                     chapter_index=chapter.chapter_index,
@@ -319,10 +470,11 @@ class StoryboardEngine:
                     transition="cut",
                     bgm_mood=chapter.mood,
                     sfx_tag="typewriter",
+                    sfx_query="mechanical typewriter keys",
                     subtitle_text="",
                     layout="title_card",
                     camera="static_focus",
-                    on_screen_date=chapter.on_screen_date,
+                    on_screen_date=chapter.on_screen_date or (f"PART {p_num}" if p_num else ""),
                     tagged_narration="",
                     tts_text="",
                     speak_words=[],
@@ -331,6 +483,10 @@ class StoryboardEngine:
                     negative_prompt=ANTI_VIRTUAL_NEGATIVE_PROMPT,
                     news_headline=chap_title,
                     news_source="Chapter Break",
+                    part_number=p_num,
+                    part_title=chap_title,
+                    sub_topic_title="",
+                    question_to_answer="",
                     visual_beats=[{
                         "beat_id": f"{scene_id}_b1",
                         "visual_type": "chapter_card",
@@ -339,10 +495,14 @@ class StoryboardEngine:
                         "camera": "static_focus",
                         "transition": "cut",
                         "sfx_tag": "typewriter",
+                        "sfx_query": "mechanical typewriter keys",
                         "callout_text": "",
                         "headline": chap_title,
+                        "part_number": p_num,
+                        "part_title": chap_title,
+                        "sub_topic_title": "",
                         "source": "Chapter Break",
-                        "date_badge": chapter.on_screen_date,
+                        "date_badge": chapter.on_screen_date or (f"PART {p_num}" if p_num else ""),
                         "asset_path": None,
                     }],
                 ))
@@ -391,6 +551,10 @@ class StoryboardEngine:
                     "stat_value": getattr(chapter, "stat_value", ""),
                     "entities": list(getattr(chapter, "entities_spoken", [])),
                     "date_badge": chapter.on_screen_date,
+                    "part_number": int(getattr(chapter, "part_number", 0) or 0),
+                    "part_title": str(getattr(chapter, "part_title", "") or ""),
+                    "sub_topic_title": str(getattr(chapter, "sub_topic_title", "") or ""),
+                    "question_to_answer": str(getattr(chapter, "question_to_answer", "") or ""),
                     "asset_path": None,
                 })
                 beat_counter += 1
@@ -428,6 +592,10 @@ class StoryboardEngine:
                 stat_value=getattr(chapter, "stat_value", ""),
                 entities_spoken=list(getattr(chapter, "entities_spoken", [])),
                 pause_after_sec=float(getattr(chapter, "pause_after_sec", 0.0)),
+                part_number=int(getattr(chapter, "part_number", 0) or 0),
+                part_title=str(getattr(chapter, "part_title", "") or ""),
+                sub_topic_title=str(getattr(chapter, "sub_topic_title", "") or ""),
+                question_to_answer=str(getattr(chapter, "question_to_answer", "") or ""),
                 visual_beats=sub_beats,
             ))
 

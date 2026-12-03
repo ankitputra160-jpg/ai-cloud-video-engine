@@ -78,30 +78,41 @@ def _build_editorial_callout_ass(
     date_badge: str = "",
     callout_text: str = "",
     layout_theme: str = "dark_navy",
+    sub_topic_title: str = "",
 ) -> bool:
-    """Build animated top/corner evidence badge + mid-beat callout pill via HarfBuzz-shaped ASS."""
+    """Build animated top/corner sub-topic pill + evidence badge + mid-beat callout pill via HarfBuzz ASS."""
+    clean_sub = normalize_devanagari(sub_topic_title).replace("{", "").replace("}", "").strip()[:48]
     clean_badge = normalize_devanagari(date_badge).replace("{", "").replace("}", "").strip()[:36]
     clean_call = normalize_devanagari(callout_text).replace("{", "").replace("}", "").strip()[:48]
-    if not clean_badge and not clean_call:
+    if not clean_sub and not clean_badge and not clean_call:
         return False
 
     theme_cfg = LAYOUT_THEME_STYLES.get((layout_theme or "dark_navy").lower(), LAYOUT_THEME_STYLES["dark_navy"])
     is_portrait = height > width
+    fs_sub = max(24, int(min(width, height) * 0.025))
     fs_badge = max(26, int(min(width, height) * 0.028))
     fs_call = max(30, int(min(width, height) * 0.032))
     mx = max(44, int(width * 0.045))
     my_top = max(72, int(height * 0.08)) if is_portrait else max(38, int(height * 0.045))
+    badge_my = my_top + (fs_sub + 28 if clean_sub else 0)
 
     lines = [
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0",
         f"PlayResX: {width}\nPlayResY: {height}\nScaledBorderAndShadow: yes\n",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: BadgePill,Baloo 2,{fs_badge},&H00FFFFFF,&H00FFFFFF,&H00000000,{theme_cfg['badge_back']},-1,0,0,0,100,100,0,0,4,12,0,7,{mx},{mx},{my_top},1",
+        f"Style: SubTopicPill,Baloo 2,{fs_sub},&H00F8FAFC,&H00FFFFFF,&H00000000,&HC80F172A,-1,0,0,0,100,100,0,0,4,12,0,7,{mx},{mx},{my_top},1",
+        f"Style: BadgePill,Baloo 2,{fs_badge},&H00FFFFFF,&H00FFFFFF,&H00000000,{theme_cfg['badge_back']},-1,0,0,0,100,100,0,0,4,12,0,7,{mx},{mx},{badge_my},1",
         f"Style: CalloutPill,Baloo 2,{fs_call},{theme_cfg['callout_primary']},&H00FFFFFF,&H00000000,{theme_cfg['callout_back']},-1,0,0,0,100,100,0,0,4,14,0,9,{mx},{mx},{my_top},1\n",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
+
+    if clean_sub:
+        t_sub_end = format_ass_timestamp(min(dur, max(2.2, dur * 0.85)))
+        lines.append(
+            f"Dialogue: 2,0:00:00.10,{t_sub_end},SubTopicPill,,0,0,0,,{{\\fad(180,200)}}▸ {clean_sub}"
+        )
 
     if clean_badge:
         t_end = format_ass_timestamp(dur)
@@ -142,6 +153,7 @@ class DocumentaryCompositor:
         date_badge: str = "",
         callout_text: str = "",
         layout_theme: str = "dark_navy",
+        sub_topic_title: str = "",
         add_film_grain: bool = True,
         timeout: int = 110,
         img_w: int = 1920,
@@ -165,8 +177,9 @@ class DocumentaryCompositor:
 
         callout_ass = output_path + ".callout.ass"
         overlay_vf = ""
-        if (date_badge or callout_text) and _build_editorial_callout_ass(
-            callout_ass, dur, width, height, date_badge=date_badge, callout_text=callout_text, layout_theme=theme_key
+        if (date_badge or callout_text or sub_topic_title) and _build_editorial_callout_ass(
+            callout_ass, dur, width, height, date_badge=date_badge, callout_text=callout_text,
+            layout_theme=theme_key, sub_topic_title=sub_topic_title,
         ):
             fonts_dir = os.path.abspath(get_fonts_dir()).replace("\\", "/").replace(":", "\\:")
             esc_ass = os.path.abspath(callout_ass).replace("\\", "/").replace(":", "\\:")

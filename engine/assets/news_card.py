@@ -78,8 +78,14 @@ class InvestigativeCardGenerator:
         clean_date = normalize_devanagari(date_badge)
         clean_hl = normalize_devanagari(highlight_phrase) or " ".join(clean_head.split()[:6])
 
-        # 1. For news_card beats with an actual article URL, try live Playwright Chromium news cutting first
-        if card_type == "news_card" and article_url and article_url.startswith(("http://", "https://")) and self._has_playwright():
+        # 1. For news_card, tweet_card (X/Twitter), or quote_card beats with a real URL, try live Playwright capture first
+        if (
+            card_type in ("news_card", "tweet_card", "quote_card")
+            and article_url
+            and article_url.startswith(("http://", "https://"))
+            and self._has_playwright()
+        ):
+            emphasis = ("yellow_highlighter", "red_circle", "spotlight_zoom")[abs(hash(article_url)) % 3]
             live_res = self._render_live_url_news_cutting(
                 output_path=output_path,
                 article_url=article_url,
@@ -89,6 +95,7 @@ class InvestigativeCardGenerator:
                 date_badge=clean_date,
                 callout_text=callout_text,
                 layout_theme=layout_theme,
+                emphasis_style=emphasis,
             )
             if live_res:
                 return live_res
@@ -185,7 +192,8 @@ class InvestigativeCardGenerator:
         @font-face {{ font-family: 'NotoDeva'; src: url('{bold_uri}'); font-weight: 700; }}
         @font-face {{ font-family: 'BalooDual'; src: url('{baloo_uri}'); font-weight: 700; }}
         @font-face {{ font-family: 'KhandDual'; src: url('{khand_uri}'); font-weight: 700; }}
-        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important;
+             font-feature-settings: "kern" 1, "liga" 1, "clig" 1; text-rendering: optimizeLegibility; }}
         body {{
             width: {self.width}px; height: {self.height}px; overflow: hidden;
             font-family: 'NotoDeva', 'BalooDual', 'KhandDual', 'Noto Sans Devanagari', sans-serif;
@@ -197,7 +205,7 @@ class InvestigativeCardGenerator:
             return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{font_css}
             body {{ background: radial-gradient(circle at 50% 42%, #131c31 0%, #050811 100%); color: #f8fafc; }}
             .chap-wrap {{ width: 82%; text-align: center; padding: 64px 48px; position: relative; }}
-            .chap-kicker {{ font-size: 26px; letter-spacing: 5px; text-transform: uppercase;
+            .chap-kicker {{ font-size: 26px; text-transform: uppercase;
                 color: #f59e0b; font-weight: 700; margin-bottom: 26px; }}
             .chap-rule {{ width: 140px; height: 5px; background: linear-gradient(90deg, #f59e0b, #fbbf24);
                 margin: 0 auto 38px auto; border-radius: 99px; }}
@@ -717,9 +725,10 @@ class InvestigativeCardGenerator:
         date_badge: str = "",
         callout_text: str = "",
         layout_theme: str = "dark_navy",
+        emphasis_style: str = "yellow_highlighter",
     ) -> Optional[str]:
-        """Open real publisher URL via Playwright Chromium, hide overlays/paywalls, crop header+headline+lead,
-        and animate a yellow highlighter sweep over the key phrase."""
+        """Open real publisher/social URL via Playwright Chromium, hide overlays/paywalls, crop target content,
+        and animate dynamic emphasis (yellow highlighter, red circle, or dark spotlight zoom)."""
         png_tmp = output_path + ".live_news.png"
         try:
             from playwright.sync_api import sync_playwright
@@ -758,9 +767,14 @@ class InvestigativeCardGenerator:
                     browser.close()
                     return None
 
-                # Hide cookie banners, notification modals, sticky ads, and paywall overlays + locate article crop & key phrase
+                # Hide cookie banners, notification modals, sticky ads, and paywall overlays + locate article/social crop
                 layout_info = page.evaluate(
-                    """(phrase) => {
+                    """([phrase, empStyle]) => {
+                        const hlCss = empStyle === 'red_circle'
+                            ? 'border: 4px solid #dc2626; border-radius: 999px; padding: 2px 10px; box-shadow: 0 0 0 calc(var(--hl-pct, 0%) * 0.03) rgba(220,38,38,0.22);'
+                            : empStyle === 'spotlight_zoom'
+                            ? 'background: rgba(15,23,42,0.9); color: #fef08a !important; padding: 4px 10px; border-radius: 6px; box-shadow: 0 0 0 9999px rgba(5,8,17,0.52); position: relative; z-index: 99;'
+                            : 'background-image: linear-gradient(104deg, rgba(250,204,21,0) 1%, rgba(250,204,21,0.85) 3%, rgba(250,204,21,0.82) 96%, rgba(250,204,21,0) 99%); background-repeat: no-repeat; background-size: var(--hl-pct, 0%) 90%; padding: 2px 6px; border-radius: 4px;';
                         const style = document.createElement('style');
                         style.textContent = `
                             [class*="cookie"], [id*="cookie"], [class*="consent"], [id*="consent"],
@@ -773,17 +787,11 @@ class InvestigativeCardGenerator:
                                 display: none !important; visibility: hidden !important; opacity: 0 !important;
                             }
                             html, body { overflow: auto !important; position: static !important; background: #fff !important; }
-                            .__doc_hl_target {
-                                background-image: linear-gradient(104deg, rgba(250,204,21,0) 1%, rgba(250,204,21,0.85) 3%, rgba(250,204,21,0.82) 96%, rgba(250,204,21,0) 99%);
-                                background-repeat: no-repeat;
-                                background-size: var(--hl-pct, 0%) 90%;
-                                padding: 2px 6px;
-                                border-radius: 4px;
-                            }
+                            .__doc_hl_target { ${hlCss} }
                         `;
                         document.head.appendChild(style);
 
-                        const h1 = document.querySelector('h1');
+                        const h1 = document.querySelector('h1, [data-testid="tweetText"], article h2, article p');
                         if (!h1) return null;
                         const h1Text = (h1.innerText || '').trim();
                         if (h1Text.length < 12) return null;
@@ -796,7 +804,6 @@ class InvestigativeCardGenerator:
                         });
                         const leadP = paragraphs.length ? paragraphs[0] : null;
 
-                        // Inject yellow marker highlight target on matching phrase inside h1/leadP, else whole h1
                         const searchPhrase = (phrase || '').trim();
                         let highlighted = false;
                         for (const cand of [h1, leadP].filter(Boolean)) {
@@ -834,7 +841,7 @@ class InvestigativeCardGenerator:
                         const ch = Math.max(320, Math.min(760, maxY - minY));
                         return { x: minX, y: minY, width: cw, height: ch };
                     }""",
-                    highlight_phrase or "",
+                    [highlight_phrase or "", emphasis_style],
                 )
                 if not layout_info:
                     browser.close()
@@ -959,12 +966,15 @@ class InvestigativeCardGenerator:
             stat_value=stat_value,
         )
         png_tmp = output_path + ".pw.png"
+        html_tmp = output_path + ".pw.html"
         try:
+            with open(html_tmp, "w", encoding="utf-8") as hf:
+                hf.write(html_doc)
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True)
                 page = browser.new_page(viewport={"width": self.width, "height": self.height})
-                page.set_content(html_doc, wait_until="load")
+                page.goto(f"file://{os.path.abspath(html_tmp)}", wait_until="load")
 
                 # Live animated Playwright motion graphics across card types
                 if card_type == "chapter_card":
@@ -979,7 +989,9 @@ class InvestigativeCardGenerator:
                                     const el = document.getElementById('tw');
                                     if (!el) return;
                                     const full = el.getAttribute('data-full') || '';
-                                    const chars = Array.from(full);
+                                    const chars = (typeof Intl !== 'undefined' && Intl.Segmenter)
+                                        ? Array.from(new Intl.Segmenter('hi', { granularity: 'grapheme' }).segment(full), s => s.segment)
+                                        : Array.from(full);
                                     const take = Math.max(1, Math.round(chars.length * ratio));
                                     el.textContent = chars.slice(0, take).join('');
                                     const cur = document.querySelector('.cursor');
@@ -1130,6 +1142,12 @@ class InvestigativeCardGenerator:
                     return output_path
         except Exception as e:
             logger.debug(f"Playwright card render skipped: {e}")
+        finally:
+            if os.path.exists(html_tmp):
+                try:
+                    os.remove(html_tmp)
+                except OSError:
+                    pass
         if os.path.exists(png_tmp):
             os.remove(png_tmp)
         return None
@@ -1164,7 +1182,8 @@ class InvestigativeCardGenerator:
             if card_type == "quote_card" and portrait_path and os.path.exists(portrait_path):
                 try:
                     import io
-                    raw_bytes = open(portrait_path, "rb").read()
+                    with open(portrait_path, "rb") as _pf:
+                        raw_bytes = _pf.read()
                     try:
                         from rembg import remove
                         raw_bytes = remove(raw_bytes)

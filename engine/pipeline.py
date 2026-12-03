@@ -31,6 +31,7 @@ from engine.config import (
 )
 from engine.editor_director import CreativeDirector
 from engine.llm_client import UnifiedLLMClient
+from engine.outline import StoryOutlinePlanner
 from engine.qc.inspector import QCReport, QualityInspector
 from engine.renderer.editor import VideoEditor
 from engine.renderer.thumbnail import AutoThumbnailGenerator
@@ -129,10 +130,22 @@ class DocumentaryPipeline:
                 logger.info(f"✅ Research locked: '{dossier.title}' ({len(dossier.key_facts)} facts, {len(dossier.news_items)} news items)")
 
             # -------------------------------------------------------------
-            # STAGE B1: Structure-First Evidence & Beat Skeleton Planning
+            # STAGE B1: Intelligent Narrative Outline + Structure Blueprint
             # -------------------------------------------------------------
-            logger.info("\n--- STAGE B1: Structure-First Evidence & Card Blueprint ---")
-            planned_structure = StoryboardEngine.plan_structure(dossier, self.config.duration)
+            logger.info("\n--- STAGE B1: StoryOutlinePlanner & Card Blueprint ---")
+            outline_planner = StoryOutlinePlanner(llm_client=llm_client, language=self.config.language)
+            story_outline = outline_planner.plan_outline(
+                dossier, self.config.duration, style=self.config.resolved_primary_style
+            )
+            outline_path = os.path.join(self.work_dir, "outline.json")
+            story_outline.save_json(outline_path)
+            logger.info(
+                f"🗺️ Story Outline locked: {story_outline.part_count} Main Parts, "
+                f"{story_outline.total_sub_topics} Sub-Topics ({story_outline.source_mode})"
+            )
+            planned_structure = StoryboardEngine.plan_structure(
+                dossier, self.config.duration, outline=story_outline
+            )
 
             # -------------------------------------------------------------
             # STAGE B2: Visual-Anchored 3-Pass Spontaneous Script & Humanizer
@@ -299,6 +312,7 @@ class DocumentaryPipeline:
                 scene.duration,
                 sfx_scene_path,
                 visual_beats=getattr(scene, "visual_beats", None),
+                sfx_query=getattr(scene, "sfx_query", ""),
             )
             scene.sfx_asset_path = sfx_scene_path
 

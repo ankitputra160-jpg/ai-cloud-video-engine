@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from engine.config import PipelineConfig, infer_primary_style_for_topic
 from engine.llm_client import UnifiedLLMClient
-from engine.assets.html_motion import BUILTIN_TEMPLATES, HtmlMotionGenerator
+from engine.assets.html_motion import BUILTIN_TEMPLATES, CHAPTER_TEMPLATES, HtmlMotionGenerator
 from engine.storyboard import SceneDefinition, StoryboardManifest
 
 logger = logging.getLogger("editor.director")
@@ -136,6 +136,45 @@ def _default_callout_text(scene: SceneDefinition, beat: Dict[str, Any]) -> str:
     if not words:
         words = src.split()
     return " ".join(words[:4]) if words else "KEY FACT"
+
+
+def _infer_sfx_query(scene: SceneDefinition, beat: Dict[str, Any], sfx_tag: str) -> str:
+    """Derive a descriptive situational sound query for CC0 dynamic SFX lookup."""
+    explicit = str(beat.get("sfx_query") or getattr(scene, "sfx_query", "") or "").strip()
+    if explicit:
+        return explicit[:72]
+    blob = " ".join([
+        str(scene.title or ""),
+        str(scene.narration or "")[:120],
+        str(scene.visual_description or ""),
+        str(beat.get("query") or ""),
+        str(beat.get("visual_type") or ""),
+    ]).lower()
+    if any(k in blob for k in ("court", "judge", "gavel", "verdict", "supreme court", "अदालत", "फैसला", "सुप्रीम कोर्ट")):
+        return "court gavel wooden hit"
+    if any(k in blob for k in ("parliament", "bill", "constitution", "act", "law", "petition", "संसद", "संविधान", "विधेयक")):
+        return "heavy book page turn library"
+    if any(k in blob for k in ("protest", "crowd", "rally", "voter", "election", "जनता", "भीड़", "चुनाव")):
+        return "crowd murmuring ambient"
+    if any(k in blob for k in ("forest", "wind", "nature", "tree", "river", "mountain", "weather", "हवा", "जंगल")):
+        return "leaves rustling wind"
+    if any(k in blob for k in ("chalk", "board", "classroom", "school", "explain", "formula", "समझ", "स्कूल")):
+        return "chalkboard writing scratch"
+    if any(k in blob for k in ("pen", "write", "letter", "signature", "contract", "agreement", "दस्तावेज़", "हस्ताक्षर")):
+        return "pen writing on paper"
+    if any(k in blob for k in ("upi", "cyber", "hack", "server", "code", "digital", "phone", "call", "मोबाइल")):
+        return "modern digital interface beep"
+    if any(k in blob for k in ("news_card", "newspaper", "headline", "press", "report")):
+        return "newspaper paper rustle"
+    if sfx_tag == "camera_click":
+        return "camera shutter click"
+    if sfx_tag == "hook_hit":
+        return "cinematic bass boom impact"
+    if sfx_tag == "subtle_pop":
+        return "ui subtle pop click"
+    if sfx_tag == "typewriter":
+        return "mechanical typewriter keys"
+    return "soft air whoosh transition"
 
 
 def _pick_subtitle_style_for_topic(topic: str, style: str, resolution: str, duration: int) -> str:
@@ -262,6 +301,8 @@ class CreativeDirector:
                 scene.camera = "static_focus"
                 scene.transition = chosen_trans
                 scene.sfx_tag = "typewriter"
+                scene.sfx_query = "mechanical typewriter keys"
+                chap_tpl = CHAPTER_TEMPLATES[idx % len(CHAPTER_TEMPLATES)]
                 beats = list(getattr(scene, "visual_beats", None) or [
                     {
                         "beat_id": f"{scene.scene_id}_b1",
@@ -279,6 +320,8 @@ class CreativeDirector:
                     beat["camera"] = "static_focus"
                     beat["transition"] = chosen_trans
                     beat["sfx_tag"] = "typewriter"
+                    beat["sfx_query"] = "mechanical typewriter keys"
+                    beat["html_template"] = chap_tpl
                     beat["callout_text"] = ""
                 scene.visual_beats = beats
                 edl_entries.append({
@@ -289,6 +332,7 @@ class CreativeDirector:
                     "camera": scene.camera,
                     "transition": scene.transition,
                     "sfx_tag": scene.sfx_tag,
+                    "sfx_query": scene.sfx_query,
                     "visual_type": scene.visual_type,
                     "beats": beats,
                 })
@@ -413,6 +457,14 @@ class CreativeDirector:
                 ).strip().lower() or default_sfx
                 beat["sfx_tag"] = chosen_sfx
 
+                raw_sfx_q = str(
+                    ai_beat.get("sfx_query")
+                    or (ai_choice.get("sfx_query") if b_idx == 0 else "")
+                    or beat.get("sfx_query")
+                    or ""
+                ).strip()
+                beat["sfx_query"] = raw_sfx_q[:72] if raw_sfx_q else _infer_sfx_query(scene, beat, chosen_sfx)
+
                 raw_callout = str(
                     ai_beat.get("callout_text")
                     or (ai_choice.get("callout_text") if b_idx == 0 else "")
@@ -478,6 +530,8 @@ class CreativeDirector:
                             narration=scene.narration,
                             callout_text=beat["callout_text"],
                             beat_index=global_beat_counter,
+                            card_type=beat.get("visual_type", ""),
+                            source=str(beat.get("source") or ""),
                         )
                     )
                 global_beat_counter += 1
@@ -486,6 +540,7 @@ class CreativeDirector:
             scene.camera = beats[0]["camera"]
             scene.transition = beats[0]["transition"]
             scene.sfx_tag = beats[0]["sfx_tag"]
+            scene.sfx_query = beats[0].get("sfx_query", "")
             if scene.visual_type != "news_card" and beats[0]["visual_type"] in ALLOWED_VISUAL_TYPES and not (has_stat and scene.visual_type == "news_card"):
                 scene.visual_type = beats[0]["visual_type"]
 
@@ -497,7 +552,10 @@ class CreativeDirector:
                 "camera": scene.camera,
                 "transition": scene.transition,
                 "sfx_tag": scene.sfx_tag,
+                "sfx_query": scene.sfx_query,
                 "visual_type": scene.visual_type,
+                "part_title": getattr(scene, "part_title", ""),
+                "sub_topic_title": getattr(scene, "sub_topic_title", ""),
                 "beats": [
                     {
                         "beat_id": b.get("beat_id"),
@@ -507,6 +565,7 @@ class CreativeDirector:
                         "camera": b.get("camera"),
                         "transition": b.get("transition"),
                         "sfx_tag": b.get("sfx_tag"),
+                        "sfx_query": b.get("sfx_query", ""),
                         "callout_text": b.get("callout_text"),
                     }
                     for b in beats
@@ -648,13 +707,14 @@ class CreativeDirector:
                 "1. Pick ONE best `subtitle_style` matching the topic mood and format (and `primary_style` if Style is Auto).\n"
                 "2. For EVERY ~6s beat inside each scene's `beats`, decide `scene_style` (documentary | 2d_animation | vox_explainer | html_motion), "
                 "`visual_type`, `layout_theme` (dark_navy | warm_paper | charcoal_grid), "
-                "`camera`, `transition`, `sfx_tag`, and `callout_text` (a crisp 2-4 word on-screen highlight pill).\n"
+                "`camera`, `transition`, `sfx_tag`, `sfx_query` (open-ended real situational sound description e.g. 'court gavel hit', 'leaves rustling wind', 'pen writing on paper', 'chalkboard scratch', 'crowd murmuring'), "
+                "and `callout_text` (a crisp 2-4 word on-screen highlight pill).\n"
                 "3. When Style is Auto, blend `html_motion` (20-30% of beats for hooks, mechanisms, stats, timelines), `2d_animation` for abstract concepts, and `documentary` for evidence.\n"
                 "4. Never assign the same `camera`, `transition`, or `layout_theme` to consecutive beats/scenes.\n"
                 "5. Keep silent `chapter_card` scenes unchanged (`visual_type: chapter_card`, `callout_text: \"\"`, `sfx_tag: typewriter`).\n"
-                'Return strict JSON: {"subtitle_style": "...", "primary_style": "...", "scenes": [{"scene_id": "...", "camera": "...", "transition": "...", "sfx_tag": "...", '
+                'Return strict JSON: {"subtitle_style": "...", "primary_style": "...", "scenes": [{"scene_id": "...", "camera": "...", "transition": "...", "sfx_tag": "...", "sfx_query": "...", '
                 '"layout_theme": "...", "visual_type": "...", "scene_style": "...", "callout_text": "...", '
-                '"beats": [{"beat_id": "...", "visual_type": "...", "scene_style": "...", "layout_theme": "...", "camera": "...", "transition": "...", "sfx_tag": "...", "callout_text": "..."}]}]}'
+                '"beats": [{"beat_id": "...", "visual_type": "...", "scene_style": "...", "layout_theme": "...", "camera": "...", "transition": "...", "sfx_tag": "...", "sfx_query": "...", "callout_text": "..."}]}]}'
             )
             try:
                 batch_res = self.llm.generate_json(

@@ -1,8 +1,9 @@
 name: 🤖 Telegram Zero-Touch Poller (@aivideoenginebot)
 
 on:
-  schedule:
-    - cron: '*/15 * * * *'
+  # Disabled cron polling because live Telegram Webhook is active on Cloudflare Worker (avoids HTTP 409 conflict)
+  # schedule:
+  #   - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:

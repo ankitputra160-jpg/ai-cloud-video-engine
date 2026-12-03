@@ -181,6 +181,32 @@ ENGLISH_TO_DEVANAGARI: Dict[str, str] = {
     "lac": "लाख",
     "million": "मिलियन",
     "billion": "बिलियन",
+    # English month names & abbreviations (case-insensitive via lookup)
+    "jan": "जनवरी",
+    "january": "जनवरी",
+    "feb": "फरवरी",
+    "fev": "फरवरी",
+    "february": "फरवरी",
+    "mar": "मार्च",
+    "march": "मार्च",
+    "apr": "अप्रैल",
+    "april": "अप्रैल",
+    "may": "मई",
+    "jun": "जून",
+    "june": "जून",
+    "jul": "जुलाई",
+    "july": "जुलाई",
+    "aug": "अगस्त",
+    "august": "अगस्त",
+    "sep": "सितंबर",
+    "sept": "सितंबर",
+    "september": "सितंबर",
+    "oct": "अक्टूबर",
+    "october": "अक्टूबर",
+    "nov": "नवंबर",
+    "november": "नवंबर",
+    "dec": "दिसंबर",
+    "december": "दिसंबर",
 }
 
 _LETTER_PHONETICS = {
@@ -241,7 +267,7 @@ def integer_to_hindi_words(n: int, as_year: bool = False) -> str:
     return " ".join(parts)
 
 
-def number_str_to_hindi(num_str: str, is_year: bool = False) -> str:
+def number_str_to_hindi(num_str: str, is_year: bool = False, allow_year_heuristic: bool = True) -> str:
     """Convert numeric strings including commas and decimals (18.5 -> अठारह दशमलव पाँच)."""
     cleaned = num_str.replace(",", "").strip()
     if "." in cleaned:
@@ -250,7 +276,7 @@ def number_str_to_hindi(num_str: str, is_year: bool = False) -> str:
         right = " ".join(_HINDI_0_TO_99[int(d)] for d in dec_part if d.isdigit())
         return f"{left} दशमलव {right}".strip() if right else left
     val = int(cleaned or 0)
-    likely_year = is_year or (1800 <= val <= 2099 and "," not in num_str)
+    likely_year = is_year or (allow_year_heuristic and 1800 <= val <= 2099 and "," not in num_str)
     return integer_to_hindi_words(val, as_year=likely_year)
 
 
@@ -284,9 +310,45 @@ def english_word_to_devanagari(word: str, fallback_transliterate: bool = True) -
     return "".join(out)
 
 
+_MONTH_MAP: Dict[str, str] = {
+    "jan": "जनवरी", "january": "जनवरी",
+    "feb": "फरवरी", "fev": "फरवरी", "february": "फरवरी",
+    "mar": "मार्च", "march": "मार्च",
+    "apr": "अप्रैल", "april": "अप्रैल",
+    "may": "मई",
+    "jun": "जून", "june": "जून",
+    "jul": "जुलाई", "july": "जुलाई",
+    "aug": "अगस्त", "august": "अगस्त",
+    "sep": "सितंबर", "sept": "सितंबर", "september": "सितंबर",
+    "oct": "अक्टूबर", "october": "अक्टूबर",
+    "nov": "नवंबर", "november": "नवंबर",
+    "dec": "दिसंबर", "december": "दिसंबर",
+}
+
+_HELPLINE_CONTEXT_RE = re.compile(
+    r"\b(?:helpline|cyber|cybercrime|call|dial|number|toll[\s-]*free|emergency)\b|हेल्पलाइन|साइबर|कॉल|डायल|नंबर|टोल",
+    flags=re.IGNORECASE,
+)
+
+_COUNT_NOUN_AFTER_RE = re.compile(
+    r"^\s*(?:लोग|लोगों|आदमी|व्यक्ति|महिलाएं|महिलाओं|बच्चे|बच्चों|छात्र|छात्रों|कर्मचारी|कर्मचारियों|"
+    r"किसान|किसानों|सैनिक|सैनिकों|मरीज|मरीजों|करोड़|लाख|हज़ार|हजार|रुपये|रुपए|रुपया|डॉलर|"
+    r"वोट|मतदाता|मतदाताओं|सीट|सीटें|सीटों|किलो|किलोमीटर|मीटर|ग्राम|लीटर|टन|एकड़|प्रतिशत|"
+    r"साल|सालों|वर्ष|वर्षों|महीने|महीनों|दिन|दिनों|घंटे|घंटों|बार|मामले|मामलों|केस|शिकायतें|शिकायतों|"
+    r"परिवार|परिवारों|गांव|गाँव|गाँवों|शहर|शहरों|जिले|राज्यों|देशों|कंपनियां|कंपनियों|खाते|खातों|सदस्य|सदस्यों|"
+    r"people|persons|men|women|students|workers|employees|farmers|soldiers|patients|cases|complaints|"
+    r"rupees|dollars|votes|voters|seats|years|months|days|hours|times|percent|crore|lakh|thousand|"
+    r"kg|km|meters|liters|tons|acres|families|villages|cities|states|countries|companies|accounts|members)\b",
+    flags=re.IGNORECASE,
+)
+
+_MONTH_PATTERN = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Fev|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+
 # Multi-word & special patterns grouped as single non-breakable display spans
 _GROUP_TOKEN_RE = re.compile(
-    r"(?:₹|Rs\.?\s*)?\d[\d,]*(?:\.\d+)?\s*(?:Cr|Crore|Lakh|Lac|करोड़|लाख)\b"
+    rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH_PATTERN}\.?,?\s+\d{{4}}\b"
+    rf"|\b{_MONTH_PATTERN}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b"
+    r"|(?:₹|Rs\.?\s*)?\d[\d,]*(?:\.\d+)?\s*(?:Cr|Crore|Lakh|Lac|करोड़|लाख)\b"
     r"|\d[\d,]*(?:\.\d+)?%"
     r"|(?:₹|Rs\.?\s*)\d[\d,]*(?:\.\d+)?"
     r"|\b(?:Supreme\s+Court|High\s+Court|Election\s+Commission|Social\s+Media|Sanchar\s+Saathi|Digital\s+Arrest|Golden\s+Hour|Bar\s+and\s+Bench)\b"
@@ -298,13 +360,39 @@ _GROUP_TOKEN_RE = re.compile(
 )
 
 
-def _convert_grouped_token_to_speak(token: str, fallback_transliterate: bool = True) -> str:
-    """Turn one grouped display token (e.g. '₹500 Cr', '45%', '2026', 'Supreme Court') into spoken Devanagari."""
+def _convert_grouped_token_to_speak(
+    token: str,
+    fallback_transliterate: bool = True,
+    context_before: str = "",
+    context_after: str = "",
+) -> str:
+    """Turn one grouped display token (e.g. '21 Feb 2026', '₹500 Cr', '45%', '2026') into spoken Devanagari."""
     t = token.strip()
     low = t.lower()
 
     if low in ENGLISH_TO_DEVANAGARI:
         return ENGLISH_TO_DEVANAGARI[low]
+
+    # Full date expressions: "21 Feb 2026", "21 FEV 2026", "21st Feb, 2026"
+    m_dmy = re.fullmatch(
+        r"(?P<day>\d{1,2})(?:st|nd|rd|th)?\s+(?P<mon>[A-Za-z]+)\.?,?\s+(?P<yr>\d{4})",
+        t,
+    )
+    if m_dmy and m_dmy.group("mon").lower() in _MONTH_MAP:
+        day_hi = number_str_to_hindi(m_dmy.group("day"), is_year=False, allow_year_heuristic=False)
+        mon_hi = _MONTH_MAP[m_dmy.group("mon").lower()]
+        yr_hi = number_str_to_hindi(m_dmy.group("yr"), is_year=True)
+        return f"{day_hi} {mon_hi} {yr_hi}"
+
+    m_mdy = re.fullmatch(
+        r"(?P<mon>[A-Za-z]+)\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<yr>\d{4})",
+        t,
+    )
+    if m_mdy and m_mdy.group("mon").lower() in _MONTH_MAP:
+        mon_hi = _MONTH_MAP[m_mdy.group("mon").lower()]
+        day_hi = number_str_to_hindi(m_mdy.group("day"), is_year=False, allow_year_heuristic=False)
+        yr_hi = number_str_to_hindi(m_mdy.group("yr"), is_year=True)
+        return f"{mon_hi} {day_hi} {yr_hi}"
 
     # Currency + Cr/Lakh (e.g. "₹500 Cr", "500 करोड़")
     m_cur = re.match(
@@ -337,14 +425,35 @@ def _convert_grouped_token_to_speak(token: str, fallback_transliterate: bool = T
     if t.startswith("+") and t[1:].isdigit():
         return f"प्लस {number_str_to_hindi(t[1:], is_year=False)}"
 
-    # Plain digits / year (special case for 1930 National Cyber Crime Helpline)
-    if t == "1930":
-        return "उन्नीस तीस"
+    # Plain digits / year (only pronounce 1930 as उन्नीस तीस near helpline/cyber/call/dial context)
     if re.fullmatch(r"\d[\d,]*(?:\.\d+)?", t):
-        return number_str_to_hindi(t)
+        if t == "1930" and _HELPLINE_CONTEXT_RE.search(f"{context_before} {context_after}"):
+            return "उन्नीस तीस"
+        has_count_noun_after = bool(context_after and _COUNT_NOUN_AFTER_RE.match(context_after))
+        return number_str_to_hindi(t, is_year=False, allow_year_heuristic=(not has_count_noun_after))
 
     # Plain English word / acronym (or Dr.)
     return english_word_to_devanagari(t, fallback_transliterate=fallback_transliterate)
+
+
+def _convert_text_with_context(text: str, fallback_transliterate: bool) -> str:
+    out_parts: List[str] = []
+    pos = 0
+    for m in _GROUP_TOKEN_RE.finditer(text):
+        out_parts.append(text[pos:m.start()])
+        ctx_before = text[max(0, m.start() - 50):m.start()]
+        ctx_after = text[m.end():min(len(text), m.end() + 50)]
+        out_parts.append(
+            _convert_grouped_token_to_speak(
+                m.group(0),
+                fallback_transliterate=fallback_transliterate,
+                context_before=ctx_before,
+                context_after=ctx_after,
+            )
+        )
+        pos = m.end()
+    out_parts.append(text[pos:])
+    return "".join(out_parts)
 
 
 def to_tts_tagged_text(tagged_text: str, preserve_unknown: bool = True) -> str:
@@ -364,10 +473,7 @@ def to_tts_tagged_text(tagged_text: str, preserve_unknown: bool = True) -> str:
         if tag_re.fullmatch(part):
             out.append(part)
         else:
-            converted = _GROUP_TOKEN_RE.sub(
-                lambda m: _convert_grouped_token_to_speak(m.group(0), fallback_transliterate=(not preserve_unknown)),
-                part,
-            )
+            converted = _convert_text_with_context(part, fallback_transliterate=(not preserve_unknown))
             out.append(normalize_devanagari(converted))
     return re.sub(r"\s+", " ", " ".join(out)).replace(" [/", "[/").strip()
 
@@ -414,12 +520,16 @@ def build_speak_show_alignment_spec(tagged_text: str) -> Dict[str, Any]:
         core_for_speak = re.sub(r"[।,.?!;:\"'“”‘’()]+", "", show_unit).strip()
         if not core_for_speak:
             continue
+        ctx_before = " ".join(merged_units[max(0, idx - 4):idx])
+        ctx_after = " ".join(merged_units[idx + 1:min(len(merged_units), idx + 5)])
         if _GROUP_TOKEN_RE.fullmatch(core_for_speak):
-            spoken_phrase = _convert_grouped_token_to_speak(core_for_speak)
-        else:
-            spoken_phrase = _GROUP_TOKEN_RE.sub(
-                lambda m: _convert_grouped_token_to_speak(m.group(0)), core_for_speak
+            spoken_phrase = _convert_grouped_token_to_speak(
+                core_for_speak,
+                context_before=ctx_before,
+                context_after=ctx_after,
             )
+        else:
+            spoken_phrase = _convert_text_with_context(core_for_speak, fallback_transliterate=True)
         spoken_phrase = normalize_devanagari(spoken_phrase)
         w_list = [w for w in spoken_phrase.split(" ") if w]
         if not w_list:

@@ -206,6 +206,8 @@ class SubtitleGenerator:
         cls, scene: SceneDefinition, words_per_chunk: int = 5, max_chunk_graphemes: int = 30
     ) -> List[Dict[str, Any]]:
         """Group word timings into 3-5 word / <=30-grapheme chunks without splitting atomic span_ids."""
+        if str(getattr(scene, "visual_type", "") or "").lower() == "chapter_card":
+            return []
         timings = getattr(scene, "word_timings", None) or []
         if not timings:
             clean = normalize_devanagari(scene.subtitle_text or scene.narration)
@@ -299,17 +301,24 @@ class SubtitleGenerator:
         cue_index = 1
 
         for scene in manifest.scenes:
+            if (
+                str(getattr(scene, "visual_type", "") or "").lower() == "chapter_card"
+                or not (scene.subtitle_text or scene.narration or "").strip()
+            ):
+                current_time += scene.duration
+                continue
             chunks = cls._scene_chunks(scene, words_per_chunk=5)
             if not chunks:
                 clean_text = "\n".join(wrap_indic_text(scene.subtitle_text, max_graphemes=30))
-                start_t = current_time + 0.15
-                end_t = current_time + max(0.8, scene.duration - 0.15)
-                srt_entries.append(
-                    f"{cue_index}\n"
-                    f"{cls.format_timestamp_srt(start_t)} --> {cls.format_timestamp_srt(end_t)}\n"
-                    f"{clean_text}\n"
-                )
-                cue_index += 1
+                if clean_text.strip():
+                    start_t = current_time + 0.15
+                    end_t = current_time + max(0.8, scene.duration - 0.15)
+                    srt_entries.append(
+                        f"{cue_index}\n"
+                        f"{cls.format_timestamp_srt(start_t)} --> {cls.format_timestamp_srt(end_t)}\n"
+                        f"{clean_text}\n"
+                    )
+                    cue_index += 1
             else:
                 for ch in chunks:
                     start_t = current_time + ch["start"]

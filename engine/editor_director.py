@@ -43,6 +43,26 @@ SFX_TAGS: Tuple[str, ...] = (
     "marker_stroke",
     "subtle_pop",
     "camera_click",
+    "typewriter",
+)
+
+LAYOUT_THEMES: Tuple[str, ...] = (
+    "dark_navy",
+    "warm_paper",
+    "charcoal_grid",
+)
+
+ALLOWED_VISUAL_TYPES: Tuple[str, ...] = (
+    "real_photo",
+    "news_card",
+    "ai_image",
+    "real_video",
+    "quote_card",
+    "map_card",
+    "stat_card",
+    "counter_card",
+    "logo_card",
+    "hero_ltx_i2v",
 )
 
 DYNAMIC_SUBTITLE_STYLES: Tuple[str, ...] = (
@@ -53,7 +73,7 @@ DYNAMIC_SUBTITLE_STYLES: Tuple[str, ...] = (
     "minimal_lower_third",
 )
 
-_CARD_VISUAL_TYPES = {"news_card", "tweet_card", "quote_card", "logo_card", "counter_card", "data_chart", "map_route"}
+_CARD_VISUAL_TYPES = {"news_card", "tweet_card", "quote_card", "logo_card", "counter_card", "data_chart", "map_route", "map_card", "stat_card"}
 _STAT_FACT_RE = re.compile(r"(₹\s*[\d,.]+|\$[\d,.]+|\d+(?:\.\d+)?%|\b\d{2,}\s*(?:करोड़|लाख|crore|lakh|billion|million)\b)", re.IGNORECASE)
 
 
@@ -67,6 +87,40 @@ def _pick_non_repeating(preferred: str, previous: str, choices: Tuple[str, ...],
         if nxt != previous:
             return nxt
     return choices[0]
+
+
+def _pick_non_repeating_two(
+    preferred: str, prev_a: str, prev_b: str, choices: Tuple[str, ...], fallback_idx: int
+) -> str:
+    """Return a valid choice guaranteed not to match either `prev_a` or `prev_b`."""
+    cand = (preferred or "").strip().lower()
+    if cand in choices and cand != prev_a and cand != prev_b:
+        return cand
+    for offset in range(len(choices)):
+        nxt = choices[(fallback_idx + offset) % len(choices)]
+        if nxt != prev_a and nxt != prev_b:
+            return nxt
+    return _pick_non_repeating(preferred, prev_a or prev_b, choices, fallback_idx)
+
+
+def _default_callout_text(scene: SceneDefinition, beat: Dict[str, Any]) -> str:
+    """Generate a punchy 2-4 word highlight pill for a visual beat when LLM callout is absent."""
+    raw = str(beat.get("callout_text") or "").strip()
+    if raw:
+        words = raw.split()
+        return " ".join(words[:4])
+    hl = str(beat.get("highlight_phrase") or getattr(scene, "highlight_phrase", "") or "").strip()
+    if hl:
+        words = hl.split()
+        return " ".join(words[:4])
+    m = _STAT_FACT_RE.search(str(scene.narration or ""))
+    if m:
+        return " ".join(m.group(0).split()[:4])
+    src = str(beat.get("headline") or beat.get("query") or scene.title or "").strip()
+    words = [w for w in src.split() if len(w) > 1]
+    if not words:
+        words = src.split()
+    return " ".join(words[:4]) if words else "KEY FACT"
 
 
 def _pick_subtitle_style_for_topic(topic: str, style: str, resolution: str, duration: int) -> str:
@@ -134,18 +188,25 @@ class CreativeDirector:
         manifest: StoryboardManifest,
         edl_output_path: Optional[str] = None,
     ) -> StoryboardManifest:
-        """Produce and apply an Edit Decision List (EDL) with anti-repetition & dynamic pacing."""
+        """Produce and apply an Edit Decision List (EDL) with per-beat direction across ALL scenes."""
         llm_plan = self._request_llm_edl(manifest) if self.llm.is_llm_available() else None
         llm_scenes: Dict[str, Dict[str, Any]] = {}
+        llm_beats: Dict[str, Dict[str, Any]] = {}
         chosen_sub_style = ""
 
         if isinstance(llm_plan, dict):
             cand_style = str(llm_plan.get("subtitle_style", "")).strip()
             if cand_style in DYNAMIC_SUBTITLE_STYLES:
                 chosen_sub_style = cand_style
+            for b_item in llm_plan.get("beats", []) or []:
+                if isinstance(b_item, dict) and b_item.get("beat_id"):
+                    llm_beats[str(b_item["beat_id"])] = b_item
             for item in llm_plan.get("scenes", []) or []:
                 if isinstance(item, dict) and item.get("scene_id"):
                     llm_scenes[str(item["scene_id"])] = item
+                    for b_item in item.get("beats", []) or []:
+                        if isinstance(b_item, dict) and b_item.get("beat_id"):
+                            llm_beats[str(b_item["beat_id"])] = b_item
 
         if not chosen_sub_style:
             chosen_sub_style = _pick_subtitle_style_for_topic(
@@ -156,19 +217,73 @@ class CreativeDirector:
         if self.config.subtitle_style == "auto":
             self.config.subtitle_style = chosen_sub_style
 
-        prev_cam = ""
-        prev_trans = ""
+        prev_scene_cam = ""
+        prev_scene_trans = ""
+        prev_beat_cam = ""
+        prev_beat_trans = ""
+        prev_theme = ""
         cum_time = 0.0
         edl_entries: List[Dict[str, Any]] = []
 
         for idx, scene in enumerate(manifest.scenes):
             ai_choice = llm_scenes.get(scene.scene_id, {})
+            if str(getattr(scene, "visual_type", "") or "").lower() == "chapter_card":
+                chosen_trans = _pick_non_repeating("cut", prev_scene_trans, TRANSITIONS, idx)
+                scene.pacing_mode = "chapter_break"
+                scene.camera = "static_focus"
+                scene.transition = chosen_trans
+                scene.sfx_tag = "typewriter"
+                beats = list(getattr(scene, "visual_beats", None) or [
+                    {
+                        "beat_id": f"{scene.scene_id}_b1",
+                        "beat_index": 0,
+                        "duration": round(float(scene.duration), 2),
+                        "visual_type": "chapter_card",
+                        "headline": scene.title,
+                    }
+                ])
+                for b_idx, beat in enumerate(beats):
+                    beat.setdefault("beat_id", f"{scene.scene_id}_b{b_idx + 1}")
+                    beat["visual_type"] = "chapter_card"
+                    beat["layout_theme"] = "dark_navy"
+                    beat["camera"] = "static_focus"
+                    beat["transition"] = chosen_trans
+                    beat["sfx_tag"] = "typewriter"
+                    beat["callout_text"] = ""
+                scene.visual_beats = beats
+                edl_entries.append({
+                    "scene_id": scene.scene_id,
+                    "start_sec": round(cum_time, 2),
+                    "duration": round(float(scene.duration), 2),
+                    "pacing_mode": scene.pacing_mode,
+                    "camera": scene.camera,
+                    "transition": scene.transition,
+                    "sfx_tag": scene.sfx_tag,
+                    "visual_type": scene.visual_type,
+                    "beats": beats,
+                })
+                prev_scene_cam = scene.camera
+                prev_scene_trans = scene.transition
+                prev_beat_cam = scene.camera
+                prev_beat_trans = scene.transition
+                cum_time += float(scene.duration)
+                continue
+
             is_hook = cum_time < 15.0 or idx == 0
             has_stat = bool(_STAT_FACT_RE.search(scene.narration or ""))
             is_data_or_card = scene.visual_type in _CARD_VISUAL_TYPES or has_stat
             is_suspense = (scene.bgm_mood or "").lower() in ("suspense", "dramatic") or scene.is_archive_quote
 
-            # 1. Dynamic Pacing mode
+            # Promote impactful breaking statistics cleanly to news_card overlay if plain photo
+            if has_stat and scene.visual_type == "real_photo" and not scene.news_headline:
+                m = _STAT_FACT_RE.search(scene.narration or "")
+                scene.visual_type = "news_card"
+                scene.news_headline = (scene.title or scene.narration[:68]).strip()
+                scene.news_source = scene.news_source or "Fact Check Desk"
+                if m and not scene.highlight_phrase:
+                    scene.highlight_phrase = m.group(0)
+
+            # 1. Dynamic Pacing mode & Beat subdivision
             if is_hook:
                 scene.pacing_mode = "fast_hook"
                 _subdivide_hook_beats(scene, beat_sec=2.4)
@@ -191,35 +306,99 @@ class CreativeDirector:
                 default_trans = TRANSITIONS[idx % len(TRANSITIONS)]
                 default_sfx = "soft_whoosh"
 
-            # 2. Enforce strict Anti-Repetition across consecutive scenes
-            chosen_cam = _pick_non_repeating(
-                str(ai_choice.get("camera", "") or default_cam),
-                prev_cam,
-                CAMERA_MOTIONS,
-                idx,
-            )
-            chosen_trans = _pick_non_repeating(
-                str(ai_choice.get("transition", "") or default_trans),
-                prev_trans,
-                TRANSITIONS,
-                idx,
-            )
-            chosen_sfx = str(ai_choice.get("sfx_tag", "") or scene.sfx_tag or default_sfx).strip().lower()
-            if not chosen_sfx:
-                chosen_sfx = default_sfx
+            beats = list(getattr(scene, "visual_beats", None) or [])
+            if not beats:
+                beats = [{
+                    "beat_id": f"{scene.scene_id}_b1",
+                    "beat_index": 0,
+                    "visual_type": getattr(scene, "visual_type", "real_photo"),
+                    "duration": round(float(scene.duration), 2),
+                    "query": (scene.footage_queries[0] if scene.footage_queries else scene.title),
+                    "ai_prompt": scene.ai_prompt,
+                    "headline": getattr(scene, "news_headline", "") or scene.title,
+                    "source": getattr(scene, "news_source", "") or "Public Record",
+                    "date_badge": scene.on_screen_date,
+                }]
 
-            scene.camera = chosen_cam
-            scene.transition = chosen_trans
-            scene.sfx_tag = chosen_sfx
+            for b_idx, beat in enumerate(beats):
+                beat_id = str(beat.get("beat_id") or f"{scene.scene_id}_b{b_idx + 1}")
+                beat["beat_id"] = beat_id
+                ai_beat = llm_beats.get(beat_id, {})
 
-            # 3. Promote impactful breaking statistics cleanly to news_card overlay if plain photo
-            if has_stat and scene.visual_type == "real_photo" and not scene.news_headline:
-                m = _STAT_FACT_RE.search(scene.narration or "")
-                scene.visual_type = "news_card"
-                scene.news_headline = (scene.title or scene.narration[:68]).strip()
-                scene.news_source = scene.news_source or "Fact Check Desk"
-                if m and not scene.highlight_phrase:
-                    scene.highlight_phrase = m.group(0)
+                cand_vtype = str(
+                    ai_beat.get("visual_type")
+                    or (ai_choice.get("visual_type") if b_idx == 0 else "")
+                    or beat.get("visual_type")
+                    or scene.visual_type
+                ).strip().lower()
+                if has_stat and scene.visual_type == "news_card" and b_idx == 0 and not ai_beat.get("visual_type"):
+                    cand_vtype = "news_card"
+                elif cand_vtype not in ALLOWED_VISUAL_TYPES:
+                    cand_vtype = str(beat.get("visual_type") or scene.visual_type or "real_photo")
+                beat["visual_type"] = cand_vtype
+
+                cand_theme = str(
+                    ai_beat.get("layout_theme")
+                    or ai_choice.get("layout_theme")
+                    or beat.get("layout_theme")
+                    or ""
+                ).strip().lower()
+                chosen_theme = _pick_non_repeating(cand_theme, prev_theme, LAYOUT_THEMES, idx + b_idx)
+                beat["layout_theme"] = chosen_theme
+                prev_theme = chosen_theme
+
+                pref_cam = str(
+                    ai_beat.get("camera")
+                    or (ai_choice.get("camera") if b_idx == 0 else "")
+                    or beat.get("camera")
+                    or default_cam
+                )
+                if b_idx == 0:
+                    chosen_cam = _pick_non_repeating_two(pref_cam, prev_scene_cam, prev_beat_cam, CAMERA_MOTIONS, idx + b_idx)
+                else:
+                    chosen_cam = _pick_non_repeating(pref_cam, prev_beat_cam, CAMERA_MOTIONS, idx + b_idx)
+                beat["camera"] = chosen_cam
+                prev_beat_cam = chosen_cam
+
+                pref_trans = str(
+                    ai_beat.get("transition")
+                    or (ai_choice.get("transition") if b_idx == 0 else "")
+                    or beat.get("transition")
+                    or default_trans
+                )
+                if b_idx == 0:
+                    chosen_trans = _pick_non_repeating_two(pref_trans, prev_scene_trans, prev_beat_trans, TRANSITIONS, idx + b_idx)
+                else:
+                    chosen_trans = _pick_non_repeating(pref_trans, prev_beat_trans, TRANSITIONS, idx + b_idx)
+                beat["transition"] = chosen_trans
+                prev_beat_trans = chosen_trans
+
+                chosen_sfx = str(
+                    ai_beat.get("sfx_tag")
+                    or (ai_choice.get("sfx_tag") if b_idx == 0 else "")
+                    or beat.get("sfx_tag")
+                    or (scene.sfx_tag if b_idx == 0 else "")
+                    or default_sfx
+                ).strip().lower() or default_sfx
+                beat["sfx_tag"] = chosen_sfx
+
+                raw_callout = str(
+                    ai_beat.get("callout_text")
+                    or (ai_choice.get("callout_text") if b_idx == 0 else "")
+                    or beat.get("callout_text")
+                    or ""
+                ).strip()
+                if raw_callout:
+                    beat["callout_text"] = " ".join(raw_callout.split()[:4])
+                else:
+                    beat["callout_text"] = _default_callout_text(scene, beat)
+
+            scene.visual_beats = beats
+            scene.camera = beats[0]["camera"]
+            scene.transition = beats[0]["transition"]
+            scene.sfx_tag = beats[0]["sfx_tag"]
+            if scene.visual_type != "news_card" and beats[0]["visual_type"] in ALLOWED_VISUAL_TYPES and not (has_stat and scene.visual_type == "news_card"):
+                scene.visual_type = beats[0]["visual_type"]
 
             edl_entries.append({
                 "scene_id": scene.scene_id,
@@ -230,10 +409,22 @@ class CreativeDirector:
                 "transition": scene.transition,
                 "sfx_tag": scene.sfx_tag,
                 "visual_type": scene.visual_type,
+                "beats": [
+                    {
+                        "beat_id": b.get("beat_id"),
+                        "visual_type": b.get("visual_type"),
+                        "layout_theme": b.get("layout_theme"),
+                        "camera": b.get("camera"),
+                        "transition": b.get("transition"),
+                        "sfx_tag": b.get("sfx_tag"),
+                        "callout_text": b.get("callout_text"),
+                    }
+                    for b in beats
+                ],
             })
 
-            prev_cam = scene.camera
-            prev_trans = scene.transition
+            prev_scene_cam = scene.camera
+            prev_scene_trans = scene.transition
             cum_time += float(scene.duration)
 
         manifest.edl_summary = {
@@ -263,40 +454,91 @@ class CreativeDirector:
         return True
 
     def _request_llm_edl(self, manifest: StoryboardManifest) -> Optional[Dict[str, Any]]:
-        """Ask cloud LLM (heavy tier) for creative subtitle preset & scene-by-scene pacing."""
-        try:
-            brief_scenes = [
-                {
+        """Ask cloud LLM (heavy tier) for per-6s beat visual direction across ALL scenes in batches of 15."""
+        if not manifest.scenes:
+            return None
+
+        batch_size = 15
+        merged_scenes: List[Dict[str, Any]] = []
+        merged_beats: List[Dict[str, Any]] = []
+        chosen_subtitle_style = ""
+
+        for batch_start in range(0, len(manifest.scenes), batch_size):
+            batch = manifest.scenes[batch_start:batch_start + batch_size]
+            brief_scenes = []
+            for s in batch:
+                s_beats = getattr(s, "visual_beats", None) or []
+                brief_beats = [
+                    {
+                        "beat_id": b.get("beat_id") or f"{s.scene_id}_b{bi + 1}",
+                        "duration": round(float(b.get("duration", s.duration)), 2),
+                        "visual_type": b.get("visual_type", s.visual_type),
+                        "headline": str(b.get("headline") or s.title)[:60],
+                    }
+                    for bi, b in enumerate(s_beats)
+                ]
+                if not brief_beats:
+                    brief_beats = [{
+                        "beat_id": f"{s.scene_id}_b1",
+                        "duration": round(float(s.duration), 2),
+                        "visual_type": s.visual_type,
+                        "headline": s.title[:60],
+                    }]
+                brief_scenes.append({
                     "scene_id": s.scene_id,
                     "duration": round(float(s.duration), 2),
                     "mood": s.bgm_mood,
                     "visual_type": s.visual_type,
                     "title": s.title[:60],
                     "snippet": (s.narration or "")[:90],
-                }
-                for s in manifest.scenes[:28]
-            ]
+                    "beats": brief_beats,
+                })
+
             prompt = (
                 f"Topic: {manifest.topic}\nStyle: {self.config.style}\n"
+                f"Batch: {batch_start // batch_size + 1} (scenes {batch_start + 1}-{batch_start + len(batch)} of {len(manifest.scenes)})\n"
                 f"Resolution: {self.config.resolution} ({self.config.profile.width}x{self.config.profile.height})\n"
                 f"Subtitle choices: {', '.join(DYNAMIC_SUBTITLE_STYLES)}\n"
+                f"Allowed visual_types: {', '.join(ALLOWED_VISUAL_TYPES)}\n"
+                f"Allowed layout_themes: {', '.join(LAYOUT_THEMES)}\n"
                 f"Allowed cameras: {', '.join(CAMERA_MOTIONS)}\n"
                 f"Allowed transitions: {', '.join(TRANSITIONS)}\n"
                 f"Allowed SFX tags: {', '.join(SFX_TAGS)}\n\n"
                 f"Scenes:\n{json.dumps(brief_scenes, ensure_ascii=False)}\n\n"
                 "Rules:\n"
                 "1. Pick ONE best `subtitle_style` matching the topic mood and format.\n"
-                "2. Never assign the same `camera` or `transition` to two consecutive scenes.\n"
-                "3. Keep first 15s aggressive/fast (`zoom_in`, `shake`, `whip`, `hook_hit`), slow down on suspense/quotes.\n"
-                'Return strict JSON: {"subtitle_style": "...", "scenes": [{"scene_id": "...", "camera": "...", "transition": "...", "sfx_tag": "..."}]}'
+                "2. For EVERY ~6s beat inside each scene's `beats`, decide `visual_type`, `layout_theme` (dark_navy | warm_paper | charcoal_grid), "
+                "`camera`, `transition`, `sfx_tag`, and `callout_text` (a crisp 2-4 word on-screen highlight pill).\n"
+                "3. Never assign the same `camera`, `transition`, or `layout_theme` to consecutive beats/scenes.\n"
+                "4. Keep silent `chapter_card` scenes unchanged (`visual_type: chapter_card`, `callout_text: \"\"`, `sfx_tag: typewriter`).\n"
+                'Return strict JSON: {"subtitle_style": "...", "scenes": [{"scene_id": "...", "camera": "...", "transition": "...", "sfx_tag": "...", '
+                '"layout_theme": "...", "visual_type": "...", "callout_text": "...", '
+                '"beats": [{"beat_id": "...", "visual_type": "...", "layout_theme": "...", "camera": "...", "transition": "...", "sfx_tag": "...", "callout_text": "..."}]}]}'
             )
-            return self.llm.generate_json(
-                prompt=prompt,
-                system_prompt="You are an award-winning documentary Creative Director & Video Editor. Output strict JSON only.",
-                temperature=0.45,
-                max_tokens=1800,
-                task_tier="heavy",
-            )
-        except Exception as e:
-            logger.debug(f"LLM Creative Director fallback triggered: {e}")
+            try:
+                batch_res = self.llm.generate_json(
+                    prompt=prompt,
+                    system_prompt="You are an award-winning documentary Creative Director & Video Editor. Output strict JSON only.",
+                    temperature=0.45,
+                    max_tokens=2600,
+                    task_tier="heavy",
+                )
+                if isinstance(batch_res, dict):
+                    if not chosen_subtitle_style and batch_res.get("subtitle_style"):
+                        chosen_subtitle_style = str(batch_res["subtitle_style"])
+                    for sc in batch_res.get("scenes", []) or []:
+                        if isinstance(sc, dict):
+                            merged_scenes.append(sc)
+                    for bt in batch_res.get("beats", []) or []:
+                        if isinstance(bt, dict):
+                            merged_beats.append(bt)
+            except Exception as e:
+                logger.debug(f"LLM Creative Director batch fallback triggered: {e}")
+
+        if not merged_scenes and not merged_beats:
             return None
+        return {
+            "subtitle_style": chosen_subtitle_style,
+            "scenes": merged_scenes,
+            "beats": merged_beats,
+        }

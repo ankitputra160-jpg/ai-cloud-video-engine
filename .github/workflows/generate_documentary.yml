@@ -152,12 +152,23 @@ jobs:
           cp -f fonts/*.ttf ~/.local/share/fonts/ || true
           fc-cache -fv | tail -n 10
 
+      - name: 🌐 Cache Playwright Chromium Browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
+
       - name: 📦 Install Python Dependencies & Playwright Chromium
         run: |
           python3 -m pip install --upgrade pip
           pip3 install -r requirements.txt
           pip3 install playwright
-          playwright install chromium
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium
+          fi
           sudo playwright install-deps chromium || true
 
       - name: 🧪 Run Automated Quality & Integrity Tests
@@ -190,24 +201,24 @@ jobs:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
         run: |
-          EXTRA_FLAGS=""
+          EXTRA_FLAGS=()
           if [ -n "${{ github.event.inputs.storyboard_file }}" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --storyboard-file ${{ github.event.inputs.storyboard_file }}"
+            EXTRA_FLAGS+=(--storyboard-file "${{ github.event.inputs.storyboard_file }}")
           fi
           if [ "${{ github.event.inputs.preview_only }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --preview-only"
+            EXTRA_FLAGS+=(--preview-only)
           fi
           if [ "${{ github.event.inputs.script_only }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --script-only"
+            EXTRA_FLAGS+=(--script-only)
           fi
           if [ -n "${{ github.event.inputs.voice_audio }}" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --voice-audio ${{ github.event.inputs.voice_audio }}"
+            EXTRA_FLAGS+=(--voice-audio "${{ github.event.inputs.voice_audio }}")
           fi
           if [ "${{ github.event.inputs.no_xfade }}" = "true" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --no-xfade"
+            EXTRA_FLAGS+=(--no-xfade)
           fi
           if [ "${{ github.event.inputs.omnivoice_device }}" != "auto" ] && [ -n "${{ github.event.inputs.omnivoice_device }}" ]; then
-            EXTRA_FLAGS="$EXTRA_FLAGS --omnivoice-device ${{ github.event.inputs.omnivoice_device }}"
+            EXTRA_FLAGS+=(--omnivoice-device "${{ github.event.inputs.omnivoice_device }}")
           fi
           PYTHONPATH=. python3 -m engine.pipeline \
             --topic "${{ github.event.inputs.topic }}" \
@@ -218,7 +229,7 @@ jobs:
             --subtitle-style "${{ github.event.inputs.subtitle_style || 'auto' }}" \
             --voice-engine "${{ github.event.inputs.voice_engine || 'auto' }}" \
             --llm-mode "${{ github.event.inputs.llm_mode || 'auto' }}" \
-            $EXTRA_FLAGS \
+            "${EXTRA_FLAGS[@]}" \
             --thumbnail "output/thumbnail.jpg" \
             --output "output/documentary.mp4" \
             --work-dir ".workspace"

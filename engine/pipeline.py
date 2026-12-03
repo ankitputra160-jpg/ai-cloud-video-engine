@@ -393,7 +393,15 @@ class DocumentaryPipeline:
     def _cleanup_heavy_temp_files(self) -> None:
         """Delete heavy intermediate video/audio scratch folders after final MP4 passes."""
         freed_bytes = 0
-        heavy_dirs = ("rendered_scenes", "visual_cache", "assets_cache", "mastered_audio", "voice_tracks", "scene_subs")
+        heavy_dirs = (
+            "rendered_scenes",
+            "visual_assets",
+            "visual_cache",
+            "assets_cache",
+            "mastered_audio",
+            "voice_tracks",
+            "scene_subs",
+        )
         for sub in heavy_dirs:
             target = os.path.join(self.work_dir, sub)
             if not os.path.isdir(target):

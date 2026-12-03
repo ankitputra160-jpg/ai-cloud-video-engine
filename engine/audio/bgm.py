@@ -211,13 +211,14 @@ class BackgroundMusicEngine:
                     ],
                     capture_output=True,
                 )
-                for p in (cur_wav, nxt_wav):
-                    if os.path.exists(p):
-                        os.remove(p)
                 if res.returncode == 0 and os.path.exists(merged):
+                    for p in (cur_wav, nxt_wav):
+                        if os.path.exists(p):
+                            os.remove(p)
                     cur_wav = merged
                 else:
-                    cur_wav = merged if os.path.exists(merged) else cur_wav
+                    if os.path.exists(merged):
+                        os.remove(merged)
             if os.path.exists(cur_wav):
                 os.replace(cur_wav, full_bed)
 

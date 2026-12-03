@@ -47,6 +47,8 @@ class CinematicMotionVisualProvider(VisualAssetProvider):
         mood: str = "epic",
         camera: str = "push_in",
         date_badge: str = "",
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         """Render a rich 2D editorial card (via Pillow+raqm if available) or animated gradient canvas."""
         dur = max(2.0, float(duration))
@@ -74,6 +76,8 @@ class CinematicMotionVisualProvider(VisualAssetProvider):
                 fps=self.fps,
                 camera=camera,
                 date_badge="",
+                callout_text=callout_text,
+                layout_theme=layout_theme,
             )
             if os.path.exists(card_img):
                 os.remove(card_img)

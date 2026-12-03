@@ -59,6 +59,21 @@ class VideoEditor:
         active_sub_style = getattr(scene, "subtitle_style", "") or self.config.subtitle_style
         if active_sub_style == "auto":
             active_sub_style = "karaoke_word_highlight"
+        is_silent_card = (
+            str(getattr(scene, "visual_type", "") or "").lower() == "chapter_card"
+            or not (getattr(scene, "subtitle_text", "") or getattr(scene, "narration", "") or "").strip()
+        )
+        if is_silent_card:
+            if self._render_scene_pass(
+                video_path=scene.video_asset_path,
+                audio_path=scene.voice_asset_path,
+                output_path=scene_mp4,
+                duration=scene.duration,
+                ass_path=None,
+            ) and os.path.exists(scene_mp4):
+                return scene_mp4
+            return None
+
         if self.config.burn_subtitles and active_sub_style in studio_styles:
             if SubtitleGenerator.render_glow_subtitled_scene(
                 scene=scene,
@@ -146,7 +161,7 @@ class VideoEditor:
                 except OSError:
                     pass
         else:
-            use_xfade = bool(getattr(self.config, "enable_xfade", True)) and 2 <= len(assembled_scenes) <= 24
+            use_xfade = bool(getattr(self.config, "enable_xfade", True)) and len(assembled_scenes) >= 2
             if use_xfade and self._concat_scenes_xfade(assembled_scenes, manifest.scenes, final_output, faststart=True):
                 pass
             elif not self._concat_scenes_copy(assembled_scenes, final_output, faststart=True):
@@ -211,14 +226,53 @@ class VideoEditor:
         faststart: bool = True,
         td: float = 0.20,
     ) -> bool:
-        """Zero-drift smooth visual xfade transitions using outgoing tpad frame clone (`sum(dur)` preserved)."""
+        """Zero-drift visual xfade & true hard-cut assembly (chunked automatically for >16 scenes)."""
         if len(scene_files) < 2 or len(scene_files) != len(scenes):
             return False
         if any(float(getattr(s, "duration", 0.0)) < 1.2 for s in scenes):
             return False
 
+        # For long documentaries (>16 scenes), render in chunked xfade batches to prevent OOM
+        max_chunk = 16
+        if len(scene_files) > max_chunk:
+            chunk_files: List[str] = []
+            chunk_dir = os.path.join(self.config.work_dir, "xfade_chunks")
+            os.makedirs(chunk_dir, exist_ok=True)
+            for idx_start in range(0, len(scene_files), max_chunk):
+                sub_files = scene_files[idx_start:idx_start + max_chunk]
+                sub_scenes = scenes[idx_start:idx_start + max_chunk]
+                c_out = os.path.join(chunk_dir, f"chunk_{idx_start:04d}.mp4")
+                if len(sub_files) == 1:
+                    chunk_files.append(sub_files[0])
+                elif self._concat_scenes_xfade_batch(sub_files, sub_scenes, c_out, faststart=False, td=td):
+                    chunk_files.append(c_out)
+                else:
+                    for cf in chunk_files:
+                        if chunk_dir in cf and os.path.exists(cf):
+                            os.remove(cf)
+                    return False
+
+            ok_final = self._concat_scenes_copy(chunk_files, output_path, faststart=faststart)
+            for cf in chunk_files:
+                if chunk_dir in cf and os.path.exists(cf):
+                    try:
+                        os.remove(cf)
+                    except OSError:
+                        pass
+            return ok_final
+
+        return self._concat_scenes_xfade_batch(scene_files, scenes, output_path, faststart=faststart, td=td)
+
+    def _concat_scenes_xfade_batch(
+        self,
+        scene_files: List[str],
+        scenes: List[SceneDefinition],
+        output_path: str,
+        faststart: bool = True,
+        td: float = 0.20,
+    ) -> bool:
+        """Concatenate one batch (<=16 scenes) preserving exact duration & true hard cuts for `cut`."""
         xfade_map = {
-            "cut": "fade",
             "fade": "fade",
             "dissolve": "dissolve",
             "crossfade": "dissolve",
@@ -236,7 +290,8 @@ class VideoEditor:
         fc_parts: List[str] = []
         n = len(scene_files)
         for i in range(n):
-            if i < n - 1:
+            tr_raw = str(getattr(scenes[i], "transition", "cut") or "cut").strip().lower()
+            if i < n - 1 and tr_raw != "cut":
                 fc_parts.append(f"[{i}:v]tpad=stop_mode=clone:stop_duration={td:.2f},setpts=PTS-STARTPTS[vp{i}]")
             else:
                 fc_parts.append(f"[{i}:v]setpts=PTS-STARTPTS[vp{i}]")
@@ -244,9 +299,15 @@ class VideoEditor:
         offset = float(scenes[0].duration)
         prev_v = "vp0"
         for i in range(1, n):
-            tr_name = xfade_map.get(str(getattr(scenes[i - 1], "transition", "dissolve")).lower(), "dissolve")
+            tr_raw = str(getattr(scenes[i - 1], "transition", "cut") or "cut").strip().lower()
             out_lbl = "vout" if i == n - 1 else f"vx{i}"
-            fc_parts.append(f"[{prev_v}][vp{i}]xfade=transition={tr_name}:duration={td:.2f}:offset={offset:.3f}[{out_lbl}]")
+            if tr_raw == "cut":
+                fc_parts.append(f"[{prev_v}][vp{i}]concat=n=2:v=1:a=0[{out_lbl}]")
+            else:
+                tr_name = xfade_map.get(tr_raw, "dissolve")
+                fc_parts.append(
+                    f"[{prev_v}][vp{i}]xfade=transition={tr_name}:duration={td:.2f}:offset={offset:.3f}[{out_lbl}]"
+                )
             prev_v = out_lbl
             offset += float(scenes[i].duration)
 
@@ -263,7 +324,7 @@ class VideoEditor:
         ok = safe_run_ffmpeg(cmd, f"Zero-drift xfade transitions ({n} scenes)", timeout=420)
         if not ok and self.encoder == "h264_nvenc":
             self.encoder = "libx264"
-            return self._concat_scenes_xfade(scene_files, scenes, output_path, faststart=faststart, td=td)
+            return self._concat_scenes_xfade_batch(scene_files, scenes, output_path, faststart=faststart, td=td)
         return ok
 
     def _concat_scenes_copy(self, scene_files: List[str], output_path: str, faststart: bool = False) -> bool:

@@ -156,12 +156,15 @@ class FluxStillGenerator:
         camera: str = "push_in",
         date_badge: str = "",
         seed: int = 100,
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         img_tmp = output_mp4 + ".flux.png"
         if self.generate_image_file(prompt_en, img_tmp, seed=seed):
             res = animate_image_to_video(
                 img_tmp, output_mp4, duration=duration, width=self.width, height=self.height,
                 fps=self.fps, camera=camera, date_badge=date_badge, add_film_grain=True,
+                callout_text=callout_text, layout_theme=layout_theme,
             )
             if os.path.exists(img_tmp):
                 os.remove(img_tmp)

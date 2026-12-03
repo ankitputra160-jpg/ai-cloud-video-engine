@@ -18,6 +18,7 @@ from engine.assets.ai_visuals import CinematicMotionVisualProvider
 from engine.assets.archive_org import InternetArchiveProvider
 from engine.assets.base import VisualAssetProvider
 from engine.assets.mixkit import MixkitVideoProvider
+from engine.assets.motion import animate_image_to_video
 from engine.assets.nasa import NasaMediaProvider
 from engine.assets.news_card import InvestigativeCardGenerator
 from engine.assets.openverse import OpenverseProvider
@@ -120,6 +121,27 @@ class VisualAssetManager:
                     beat["asset_path"] = beat_norm
                     continue
 
+                # 0. Explicit local still image path on beat -> animate cleanly with callout & theme
+                img_path = beat.get("image_path")
+                if img_path and os.path.exists(str(img_path)):
+                    anim_local = animate_image_to_video(
+                        str(img_path),
+                        beat_raw,
+                        duration=b_dur,
+                        width=self.config.profile.width,
+                        height=self.config.profile.height,
+                        fps=self.config.profile.fps,
+                        camera=str(beat.get("camera", scene.camera)),
+                        date_badge=str(beat.get("date_badge") or scene.on_screen_date),
+                        callout_text=beat.get("callout_text", ""),
+                        layout_theme=str(beat.get("layout_theme", "dark_navy")),
+                    )
+                    if anim_local and os.path.exists(anim_local):
+                        self._normalize_clip(anim_local, beat_norm, b_dur)
+                        self._safe_remove(anim_local)
+                        beat["asset_path"] = beat_norm
+                        continue
+
                 # 1. Explicit curated URL prioritized on beat (beat-level or scene-level beat 0)
                 pref_url = beat.get("preferred_media_url") or (getattr(scene, "preferred_media_url", None) if b_idx == 0 else None)
                 if pref_url:
@@ -129,6 +151,8 @@ class VisualAssetManager:
                         duration=b_dur,
                         camera=beat.get("camera", scene.camera),
                         date_badge=beat.get("date_badge", scene.on_screen_date),
+                        callout_text=beat.get("callout_text", ""),
+                        layout_theme=str(beat.get("layout_theme", "dark_navy")),
                     )
                     if direct and validate_visual_dimensions(direct, min_width=640, min_height=360):
                         self._normalize_clip(direct, beat_norm, b_dur)
@@ -137,10 +161,11 @@ class VisualAssetManager:
                         scene.asset_source = "curated_archival_media"
                         continue
 
-                # 2. Python-to-Video / Playwright / libass 2D Investigative & Live Animated Cards
+                # 2. Python-to-Video / Playwright / libass 2D Investigative, Live News & Chapter Cards
                 if vtype in (
                     "news_card", "tweet_card", "logo_card", "counter_card",
-                    "quote_card", "map_card", "stat_card", "phone_call_card", "waveform_card",
+                    "quote_card", "map_card", "stat_card", "phone_call_card",
+                    "waveform_card", "chapter_card",
                 ):
                     portrait_file = None
                     if vtype in ("quote_card", "tweet_card"):
@@ -160,6 +185,9 @@ class VisualAssetManager:
                         quote_handle=str(beat.get("quote_handle") or getattr(scene, "quote_handle", "")),
                         stat_value=str(beat.get("stat_value") or getattr(scene, "stat_value", "")),
                         entities=list(beat.get("entities") or getattr(scene, "entities_spoken", []) or []),
+                        article_url=str(beat.get("article_url") or getattr(scene, "news_url", "") or ""),
+                        callout_text="" if vtype == "chapter_card" else str(beat.get("callout_text", "")),
+                        layout_theme=str(beat.get("layout_theme", "dark_navy")),
                     )
                     if portrait_file:
                         self._safe_remove(portrait_file)
@@ -201,6 +229,8 @@ class VisualAssetManager:
                     camera=str(beat.get("camera", scene.camera)),
                     date_badge=beat_badge,
                     used_urls=used_urls,
+                    callout_text=str(beat.get("callout_text", "")),
+                    layout_theme=str(beat.get("layout_theme", "dark_navy")),
                 )
                 if found_real:
                     self._normalize_clip(found_real, beat_norm, b_dur)
@@ -223,17 +253,21 @@ class VisualAssetManager:
             raw_path = item["raw"]
             norm_path = item["norm"]
             prompt_en = str(beat.get("ai_prompt") or scene.ai_prompt)
+            b_callout = str(beat.get("callout_text", ""))
+            b_theme = str(beat.get("layout_theme", "dark_navy"))
 
             res = None
             if self.flux_gen.is_available():
                 res = self.flux_gen.generate_still_clip(
                     prompt_en, raw_path, duration=b_dur, camera=beat.get("camera", scene.camera),
                     date_badge=beat.get("date_badge", ""), seed=item["seed"],
+                    callout_text=b_callout, layout_theme=b_theme,
                 )
             if not res:
                 res = self.pollinations.fetch_video(
                     scene.footage_queries, raw_path, min_duration=b_dur, ai_prompt=prompt_en,
                     camera=beat.get("camera", scene.camera), date_badge=beat.get("date_badge", ""), seed=item["seed"],
+                    callout_text=b_callout, layout_theme=b_theme,
                 )
             if not res and not self.config.is_2d_style:
                 short_q = self._distill_stock_queries(str(beat.get("query") or scene.title))
@@ -248,17 +282,18 @@ class VisualAssetManager:
                         camera=str(beat.get("camera", scene.camera)),
                         date_badge=str(beat.get("date_badge", scene.on_screen_date)),
                         used_urls=used_urls,
+                        callout_text=b_callout,
+                        layout_theme=b_theme,
                     )
             if not res:
                 res = self.motion_gen.generate_motion_clip(
                     raw_path, title=str(beat.get("headline") or scene.title), duration=b_dur,
                     mood=scene.bgm_mood, camera=beat.get("camera", scene.camera),
                     date_badge=str(beat.get("date_badge") or scene.on_screen_date),
+                    callout_text=b_callout, layout_theme=b_theme,
                 )
             if res and os.path.exists(res):
-                # Smoothly slow down 3.0s LTX I2V clip to match beat duration (avoid abrupt loop cut)
-                raw_dur = get_duration(res) or 3.0
-                self._normalize_clip(res, norm_path, b_dur, smooth_stretch_from=raw_dur)
+                self._normalize_clip(res, norm_path, b_dur)
                 self._safe_remove(res)
                 beat["asset_path"] = norm_path
 
@@ -344,6 +379,8 @@ class VisualAssetManager:
         camera: str,
         date_badge: str,
         used_urls: Set[str],
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         for provider in self.real_providers:
             if not provider.is_available():
@@ -357,6 +394,7 @@ class VisualAssetManager:
                 res = provider.fetch_video(
                     queries, raw_path, min_duration=duration, used_urls=used_urls,
                     camera=camera, date_badge=date_badge,
+                    callout_text=callout_text, layout_theme=layout_theme,
                     **({"prefer_images": self.config.is_2d_style} if isinstance(provider, WikimediaCommonsProvider) else {}),
                 )
             elif isinstance(provider, MixkitVideoProvider):
@@ -367,6 +405,7 @@ class VisualAssetManager:
                 res = provider.fetch_video(
                     queries, raw_path, min_duration=duration, used_urls=used_urls,
                     camera=camera, date_badge=date_badge,
+                    callout_text=callout_text, layout_theme=layout_theme,
                 )
             else:
                 res = provider.fetch_video(queries, raw_path, min_duration=duration)

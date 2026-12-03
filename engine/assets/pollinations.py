@@ -40,6 +40,8 @@ class PollinationsAIProvider(VisualAssetProvider):
         camera: str = "push_in",
         date_badge: str = "",
         seed: int = 42,
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         prompt_text = ai_prompt or (queries[0] if queries else "Historical scientific documentary illustration")
         prompt_text = prompt_text[:280]
@@ -95,6 +97,8 @@ class PollinationsAIProvider(VisualAssetProvider):
                 fps=self.fps,
                 camera=camera,
                 date_badge=date_badge,
+                callout_text=callout_text,
+                layout_theme=layout_theme,
             )
             for tmpf in (tmp_img, cropped_img):
                 if os.path.exists(tmpf):

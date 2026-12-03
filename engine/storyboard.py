@@ -49,6 +49,7 @@ class SceneDefinition:
     is_archive_quote: bool = False
     news_headline: str = ""
     news_source: str = ""
+    news_url: str = ""
     quote_speaker: str = ""
     quote_handle: str = ""
     highlight_phrase: str = ""
@@ -191,10 +192,38 @@ class StoryboardEngine:
             visual_type = "real_photo"
             headline = ""
             source = ""
+            news_url = ""
             speaker = ""
             handle = ""
             highlight_phrase = ""
             pause_after = 0.0
+
+            is_chapter_break = (
+                target_duration >= 90
+                and n >= 8
+                and idx in (5, 11, 17, 23, 29, 35, 41, 47, 53, 59, 65, 71, 77, 83, 89)
+            )
+            if is_chapter_break:
+                part_num = (idx // 6) + 2
+                visual_type = "chapter_card"
+                headline = f"भाग {part_num}: {(entity or fact[:32]).strip()}"
+                plan.append({
+                    "index": idx,
+                    "visual_type": "chapter_card",
+                    "target_seconds": 2.8,
+                    "date_badge": date_tag,
+                    "entity": entity,
+                    "headline": headline,
+                    "source": "Chapter Break",
+                    "news_url": "",
+                    "quote_speaker": "",
+                    "quote_handle": "",
+                    "highlight_phrase": "",
+                    "stat_value": "",
+                    "pause_after_sec": 0.0,
+                    "is_archive_quote": False,
+                })
+                continue
 
             if idx == 0 or idx % 12 == 0:
                 visual_type = "hero_ltx_i2v"
@@ -213,6 +242,7 @@ class StoryboardEngine:
                 ni = news_items[idx % len(news_items)]
                 headline = str(ni.get("headline") or fact)
                 source = str(ni.get("source") or "Press Record")
+                news_url = str(ni.get("url") or "")
                 date_tag = str(ni.get("date") or date_tag)
                 highlight_phrase = " ".join(headline.split()[:6])
                 pause_after = 1.1 if base_sec >= 8.0 else 0.0
@@ -237,6 +267,7 @@ class StoryboardEngine:
                 "entity": entity,
                 "headline": headline,
                 "source": source,
+                "news_url": news_url,
                 "quote_speaker": speaker,
                 "quote_handle": handle,
                 "highlight_phrase": highlight_phrase or (" ".join(fact.split()[:5]) if fact else ""),
@@ -245,12 +276,16 @@ class StoryboardEngine:
                 "is_archive_quote": visual_type in ("tweet_card", "quote_card"),
             })
 
-        # Normalize planned durations smoothly to match target_duration
+        # Normalize planned durations smoothly to match target_duration (keep chapter cards locked at 2.5-3.0s)
         sum_s = sum(p["target_seconds"] for p in plan) or target_duration
         if abs(sum_s - target_duration) > 0.5:
-            ratio = target_duration / sum_s
+            fixed_s = sum(p["target_seconds"] for p in plan if p.get("visual_type") == "chapter_card")
+            flex_s = sum(p["target_seconds"] for p in plan if p.get("visual_type") != "chapter_card") or target_duration
+            rem_target = max(flex_s * 0.5, target_duration - fixed_s)
+            ratio = rem_target / flex_s
             for p in plan:
-                p["target_seconds"] = round(max(2.5, p["target_seconds"] * ratio), 3)
+                if p.get("visual_type") != "chapter_card":
+                    p["target_seconds"] = round(max(2.5, p["target_seconds"] * ratio), 3)
         return plan
 
     def generate_storyboard(self, script: DocumentaryScript) -> StoryboardManifest:
@@ -268,6 +303,50 @@ class StoryboardEngine:
             ai_prompt = chapter.visual_prompt_2d or (
                 f"Cinematic documentary visual of {base_subject}, {chapter.visual_intent}, {ANTI_VIRTUAL_PROMPT_SUFFIX}"
             )
+
+            if str(getattr(chapter, "visual_type", "")).lower() == "chapter_card":
+                card_dur = round(max(2.5, min(3.0, float(chapter.target_seconds or 2.8))), 3)
+                chap_title = chapter.news_headline or chapter.title
+                scenes.append(SceneDefinition(
+                    scene_id=scene_id,
+                    chapter_index=chapter.chapter_index,
+                    title=chap_title,
+                    narration="",
+                    visual_description=f"Silent chapter title break: {chap_title}",
+                    footage_queries=queries,
+                    ai_prompt=ai_prompt,
+                    duration=card_dur,
+                    transition="cut",
+                    bgm_mood=chapter.mood,
+                    sfx_tag="typewriter",
+                    subtitle_text="",
+                    layout="title_card",
+                    camera="static_focus",
+                    on_screen_date=chapter.on_screen_date,
+                    tagged_narration="",
+                    tts_text="",
+                    speak_words=[],
+                    display_spans=[],
+                    visual_type="chapter_card",
+                    negative_prompt=ANTI_VIRTUAL_NEGATIVE_PROMPT,
+                    news_headline=chap_title,
+                    news_source="Chapter Break",
+                    visual_beats=[{
+                        "beat_id": f"{scene_id}_b1",
+                        "visual_type": "chapter_card",
+                        "layout_theme": "dark_navy",
+                        "duration": card_dur,
+                        "camera": "static_focus",
+                        "transition": "cut",
+                        "sfx_tag": "typewriter",
+                        "callout_text": "",
+                        "headline": chap_title,
+                        "source": "Chapter Break",
+                        "date_badge": chapter.on_screen_date,
+                        "asset_path": None,
+                    }],
+                ))
+                continue
 
             transition = self.TRANSITIONS[idx % len(self.TRANSITIONS)]
             sfx = self._sfx_for_visual(chapter.visual_type, chapter.mood, is_hook=(idx == 0))
@@ -305,6 +384,7 @@ class StoryboardEngine:
                     "sfx_tag": beat_sfx,
                     "headline": chapter.news_headline or chapter.title,
                     "source": chapter.news_source or "Archival Desk",
+                    "article_url": getattr(chapter, "news_url", ""),
                     "quote_speaker": chapter.quote_speaker,
                     "quote_handle": getattr(chapter, "quote_handle", ""),
                     "highlight_phrase": getattr(chapter, "highlight_phrase", ""),
@@ -341,6 +421,7 @@ class StoryboardEngine:
                 is_archive_quote=chapter.is_archive_quote,
                 news_headline=chapter.news_headline,
                 news_source=chapter.news_source,
+                news_url=getattr(chapter, "news_url", ""),
                 quote_speaker=chapter.quote_speaker,
                 quote_handle=getattr(chapter, "quote_handle", ""),
                 highlight_phrase=getattr(chapter, "highlight_phrase", ""),
@@ -360,6 +441,8 @@ class StoryboardEngine:
 
     @classmethod
     def _sfx_for_visual(cls, visual_type: str, mood: str, is_hook: bool = False) -> str:
+        if visual_type == "chapter_card":
+            return "typewriter"
         if is_hook or visual_type == "hero_ltx_i2v":
             return "deep_sub_hit"
         if visual_type == "news_card":

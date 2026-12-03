@@ -70,6 +70,8 @@ class WikimediaCommonsProvider(VisualAssetProvider):
         duration: float,
         camera: str = "push_in",
         date_badge: str = "",
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         """Download an explicit curated photo or video URL and animate/normalize cleanly."""
         if not media_url:
@@ -104,6 +106,8 @@ class WikimediaCommonsProvider(VisualAssetProvider):
             fps=self.fps,
             camera=camera,
             date_badge=date_badge,
+            callout_text=callout_text,
+            layout_theme=layout_theme,
         )
 
     def fetch_video(
@@ -115,25 +119,27 @@ class WikimediaCommonsProvider(VisualAssetProvider):
         camera: str = "push_in",
         date_badge: str = "",
         prefer_images: bool = False,
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         used = used_urls if used_urls is not None else set()
 
         if not prefer_images:
-            res = self._search_media(queries, target_path, "video", used, min_duration, camera, date_badge)
+            res = self._search_media(queries, target_path, "video", used, min_duration, camera, date_badge, callout_text=callout_text, layout_theme=layout_theme)
             if res:
                 return res
 
         # Search high-res historical & archival photos on Commons + Wikipedia pageimages
-        res = self._search_media(queries, target_path, "bitmap", used, min_duration, camera, date_badge)
+        res = self._search_media(queries, target_path, "bitmap", used, min_duration, camera, date_badge, callout_text=callout_text, layout_theme=layout_theme)
         if res:
             return res
 
-        res = self._search_wiki_pageimages(queries, target_path, used, min_duration, camera, date_badge)
+        res = self._search_wiki_pageimages(queries, target_path, used, min_duration, camera, date_badge, callout_text=callout_text, layout_theme=layout_theme)
         if res:
             return res
 
         if prefer_images:
-            return self._search_media(queries, target_path, "video", used, min_duration, camera, date_badge)
+            return self._search_media(queries, target_path, "video", used, min_duration, camera, date_badge, callout_text=callout_text, layout_theme=layout_theme)
         return None
 
     def fetch_portrait_image(self, query: str, out_img_path: str) -> Optional[str]:
@@ -173,6 +179,8 @@ class WikimediaCommonsProvider(VisualAssetProvider):
         duration: float,
         camera: str,
         date_badge: str,
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         """Resolve authentic entity/topic photos via Wikipedia pageimages API."""
         for query in queries[:2]:
@@ -192,7 +200,10 @@ class WikimediaCommonsProvider(VisualAssetProvider):
                 img_url = page.get("original", {}).get("source") or page.get("thumbnail", {}).get("source")
                 if not img_url or img_url in used or img_url.lower().endswith(".svg"):
                     continue
-                if self.fetch_direct_url_as_video(img_url, target_path, duration, camera, date_badge):
+                if self.fetch_direct_url_as_video(
+                    img_url, target_path, duration, camera, date_badge,
+                    callout_text=callout_text, layout_theme=layout_theme,
+                ):
                     used.add(img_url)
                     logger.info(f"Wikipedia pageimage animated: {img_url}")
                     return target_path
@@ -207,6 +218,8 @@ class WikimediaCommonsProvider(VisualAssetProvider):
         duration: float,
         camera: str,
         date_badge: str,
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         for query in queries:
             cache_key = f"{filetype}:{query}"
@@ -257,7 +270,10 @@ class WikimediaCommonsProvider(VisualAssetProvider):
                 elif filetype == "bitmap" and ("image/jpeg" in mime or "image/png" in mime):
                     if w < 640 or h < 420:
                         continue
-                    if self.fetch_direct_url_as_video(file_url, target_path, duration, camera, date_badge):
+                    if self.fetch_direct_url_as_video(
+                        file_url, target_path, duration, camera, date_badge,
+                        callout_text=callout_text, layout_theme=layout_theme,
+                    ):
                         used.add(file_url)
                         logger.info(f"Wikimedia image animated ({w}x{h}): {file_url}")
                         return target_path

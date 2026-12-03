@@ -67,16 +67,42 @@ class InvestigativeCardGenerator:
         quote_handle: str = "",
         stat_value: str = "",
         entities: Optional[List[str]] = None,
+        article_url: str = "",
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
-        """Create a dynamic 2D editorial MP4 clip (no watermark, intact Hindi matras)."""
+        """Create a dynamic 2D editorial MP4 clip (live browser cutting -> Playwright HTML/CSS -> Pillow -> libass)."""
         dur = max(1.5, float(duration))
-        clean_head = normalize_devanagari(headline) or "Documentary Report"
+        clean_head = normalize_devanagari(headline) or ("भाग 1" if card_type == "chapter_card" else "Documentary Report")
         clean_src = normalize_devanagari(source) or "Public Record"
         clean_date = normalize_devanagari(date_badge)
         clean_hl = normalize_devanagari(highlight_phrase) or " ".join(clean_head.split()[:6])
 
-        # v4.0 Python-to-FFmpeg animated proof cards (focused highlighter sweep + post-highlight zoom,
-        # authentic X/Twitter tweet_card, V1/V2 warm cream logo_card, dark hero counter_card)
+        # 1. For news_card beats with an actual article URL, try live Playwright Chromium news cutting first
+        if card_type == "news_card" and article_url and article_url.startswith(("http://", "https://")) and self._has_playwright():
+            live_res = self._render_live_url_news_cutting(
+                output_path=output_path,
+                article_url=article_url,
+                highlight_phrase=clean_hl,
+                duration=dur,
+                camera=camera,
+                date_badge=clean_date,
+                callout_text=callout_text,
+                layout_theme=layout_theme,
+            )
+            if live_res:
+                return live_res
+
+        # 2. Prioritize custom Playwright HTML/CSS editorial cards (including typewriter chapter_card)
+        if self._has_playwright():
+            pw_res = self._render_via_playwright(
+                output_path, card_type, clean_head, clean_src, clean_date, dur, camera, portrait_path,
+                highlight_phrase=clean_hl, quote_handle=quote_handle, stat_value=stat_value,
+            )
+            if pw_res:
+                return pw_res
+
+        # 3. Fallback to Pillow animated proof card ONLY when Playwright is unavailable or fails
         if card_type in ("news_card", "tweet_card", "logo_card", "counter_card"):
             anim_res = self._render_animated_proof_clip(
                 output_path=output_path,
@@ -94,15 +120,7 @@ class InvestigativeCardGenerator:
             if anim_res:
                 return anim_res
 
-        if self._has_playwright():
-            pw_res = self._render_via_playwright(
-                output_path, card_type, clean_head, clean_src, clean_date, dur, camera, portrait_path,
-                highlight_phrase=clean_hl, quote_handle=quote_handle, stat_value=stat_value,
-            )
-            if pw_res:
-                return pw_res
-
-        # High-craft Pillow + libraqm fallback (animate to MP4)
+        # 4. High-craft Pillow + libraqm static fallback (animated via Compositor)
         png_tmp = output_path + ".card.png"
         if self._render_via_pillow(png_tmp, card_type, clean_head, clean_src, clean_date, portrait_path=portrait_path):
             ok = animate_image_to_video(
@@ -114,6 +132,8 @@ class InvestigativeCardGenerator:
                 fps=self.fps,
                 camera=camera,
                 date_badge="",
+                callout_text=callout_text,
+                layout_theme=layout_theme,
                 add_film_grain=True,
             )
             if os.path.exists(png_tmp):
@@ -123,7 +143,7 @@ class InvestigativeCardGenerator:
         if os.path.exists(png_tmp):
             os.remove(png_tmp)
 
-        # Pure FFmpeg + libass fallback (guarantees Hindi shaping even without Pillow or Chromium)
+        # 5. Pure FFmpeg + libass fallback (guarantees Hindi shaping & chapter_card typewriter without Chromium/Pillow)
         return self._render_via_ffmpeg_ass(output_path, card_type, clean_head, clean_src, clean_date, dur)
 
     @staticmethod
@@ -172,6 +192,24 @@ class InvestigativeCardGenerator:
             display: flex; align-items: center; justify-content: center;
         }}
         """
+
+        if card_type == "chapter_card":
+            return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{font_css}
+            body {{ background: radial-gradient(circle at 50% 42%, #131c31 0%, #050811 100%); color: #f8fafc; }}
+            .chap-wrap {{ width: 82%; text-align: center; padding: 64px 48px; position: relative; }}
+            .chap-kicker {{ font-size: 26px; letter-spacing: 5px; text-transform: uppercase;
+                color: #f59e0b; font-weight: 700; margin-bottom: 26px; }}
+            .chap-rule {{ width: 140px; height: 5px; background: linear-gradient(90deg, #f59e0b, #fbbf24);
+                margin: 0 auto 38px auto; border-radius: 99px; }}
+            .chap-title {{ font-size: 76px; font-weight: 700; line-height: 1.32; color: #f8fafc;
+                text-shadow: 0 12px 36px rgba(0,0,0,0.65); min-height: 110px; }}
+            .cursor {{ display: inline-block; width: 10px; height: 68px; background: #f59e0b;
+                margin-left: 10px; vertical-align: middle; }}
+            </style></head><body><div class="chap-wrap">
+              <div class="chap-kicker">{esc_d or 'DOCUMENTARY CHAPTER'}</div>
+              <div class="chap-rule"></div>
+              <div class="chap-title"><span id="tw" data-full="{esc_h}">{esc_h}</span><span class="cursor"></span></div>
+            </div></body></html>"""
 
         if card_type == "tweet_card":
             handle_s = _html.escape(quote_handle or f"@{re.sub(r'[^a-z0-9]', '', source.lower())[:14] or 'verified'}")
@@ -669,6 +707,218 @@ class InvestigativeCardGenerator:
             proc.kill()
             return None
 
+    def _render_live_url_news_cutting(
+        self,
+        output_path: str,
+        article_url: str,
+        highlight_phrase: str,
+        duration: float,
+        camera: str = "push_in",
+        date_badge: str = "",
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
+    ) -> Optional[str]:
+        """Open real publisher URL via Playwright Chromium, hide overlays/paywalls, crop header+headline+lead,
+        and animate a yellow highlighter sweep over the key phrase."""
+        png_tmp = output_path + ".live_news.png"
+        try:
+            from playwright.sync_api import sync_playwright
+
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                context = browser.new_context(
+                    viewport={"width": 1280, "height": 900},
+                    device_scale_factor=2,
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+                    ),
+                )
+                page = context.new_page()
+                resp = page.goto(article_url, wait_until="domcontentloaded", timeout=15000)
+                if resp is not None and resp.status >= 400:
+                    browser.close()
+                    return None
+
+                if "news.google.com" in (page.url or ""):
+                    try:
+                        page.wait_for_url(lambda u: "news.google.com" not in u, timeout=9000)
+                        page.wait_for_load_state("domcontentloaded", timeout=8000)
+                    except Exception:
+                        pass
+                try:
+                    page.wait_for_load_state("networkidle", timeout=4000)
+                except Exception:
+                    pass
+                page.wait_for_timeout(800)
+
+                title_low = (page.title() or "").lower()
+                blocked_markers = ("403 forbidden", "access denied", "attention required", "just a moment", "robot check")
+                if "news.google.com" in (page.url or "") or any(bm in title_low for bm in blocked_markers):
+                    browser.close()
+                    return None
+
+                # Hide cookie banners, notification modals, sticky ads, and paywall overlays + locate article crop & key phrase
+                layout_info = page.evaluate(
+                    """(phrase) => {
+                        const style = document.createElement('style');
+                        style.textContent = `
+                            [class*="cookie"], [id*="cookie"], [class*="consent"], [id*="consent"],
+                            [class*="paywall"], [id*="paywall"], [class*="subscribe"], [id*="subscribe"],
+                            [class*="modal"], [id*="modal"], [class*="popup"], [id*="popup"],
+                            [class*="overlay"], [class*="sticky"], [class*="notification"],
+                            [class*="ad-"], [id*="ad-"], [class*="ads-"], .ad-container,
+                            iframe[src*="doubleclick"], iframe[src*="googlesyndication"],
+                            .fc-consent-root, #onetrust-consent-sdk, .tp-modal, .tp-backdrop {
+                                display: none !important; visibility: hidden !important; opacity: 0 !important;
+                            }
+                            html, body { overflow: auto !important; position: static !important; background: #fff !important; }
+                            .__doc_hl_target {
+                                background-image: linear-gradient(104deg, rgba(250,204,21,0) 1%, rgba(250,204,21,0.85) 3%, rgba(250,204,21,0.82) 96%, rgba(250,204,21,0) 99%);
+                                background-repeat: no-repeat;
+                                background-size: var(--hl-pct, 0%) 90%;
+                                padding: 2px 6px;
+                                border-radius: 4px;
+                            }
+                        `;
+                        document.head.appendChild(style);
+
+                        const h1 = document.querySelector('h1');
+                        if (!h1) return null;
+                        const h1Text = (h1.innerText || '').trim();
+                        if (h1Text.length < 12) return null;
+
+                        const header = document.querySelector('header, nav, [class*="masthead"], [class*="brand"]');
+                        const dateEl = document.querySelector('time, [datetime], [class*="date"], [class*="publish"]');
+                        const paragraphs = Array.from(document.querySelectorAll('article p, main p, p')).filter(el => {
+                            const txt = (el.innerText || '').trim();
+                            return txt.length >= 60 && el.getBoundingClientRect().top > h1.getBoundingClientRect().top;
+                        });
+                        const leadP = paragraphs.length ? paragraphs[0] : null;
+
+                        // Inject yellow marker highlight target on matching phrase inside h1/leadP, else whole h1
+                        const searchPhrase = (phrase || '').trim();
+                        let highlighted = false;
+                        for (const cand of [h1, leadP].filter(Boolean)) {
+                            const raw = cand.textContent || '';
+                            if (searchPhrase && searchPhrase.length >= 6 && raw.toLowerCase().includes(searchPhrase.toLowerCase())) {
+                                const idx = raw.toLowerCase().indexOf(searchPhrase.toLowerCase());
+                                const exact = raw.slice(idx, idx + searchPhrase.length);
+                                cand.innerHTML = cand.innerHTML.replace(exact, `<span class="__doc_hl_target">${exact}</span>`);
+                                highlighted = true;
+                                break;
+                            }
+                        }
+                        if (!highlighted) {
+                            h1.innerHTML = `<span class="__doc_hl_target">${h1.innerHTML}</span>`;
+                        }
+
+                        const rects = [h1.getBoundingClientRect()];
+                        if (header) {
+                            const hr = header.getBoundingClientRect();
+                            if (hr.height > 20 && hr.height < 220 && hr.top >= 0 && hr.top < h1.getBoundingClientRect().top) {
+                                rects.push(hr);
+                            }
+                        }
+                        if (dateEl) {
+                            const dr = dateEl.getBoundingClientRect();
+                            if (dr.height > 8 && dr.height < 120) rects.push(dr);
+                        }
+                        if (leadP) rects.push(leadP.getBoundingClientRect());
+
+                        const minX = Math.max(0, Math.floor(Math.min(...rects.map(r => r.left)) - 36));
+                        const minY = Math.max(0, Math.floor(Math.min(...rects.map(r => r.top)) - 28));
+                        const maxX = Math.min(1280, Math.ceil(Math.max(...rects.map(r => r.right)) + 36));
+                        const maxY = Math.min(900, Math.ceil(Math.max(...rects.map(r => r.bottom)) + 36));
+                        const cw = Math.max(640, maxX - minX);
+                        const ch = Math.max(320, Math.min(760, maxY - minY));
+                        return { x: minX, y: minY, width: cw, height: ch };
+                    }""",
+                    highlight_phrase or "",
+                )
+                if not layout_info:
+                    browser.close()
+                    return None
+
+                clip = {
+                    "x": max(0, int(layout_info["x"])),
+                    "y": max(0, int(layout_info["y"])),
+                    "width": max(480, int(layout_info["width"])),
+                    "height": max(260, int(layout_info["height"])),
+                }
+                anim_sec = min(1.25, max(0.65, duration * 0.35))
+                n_frames = max(12, int(round(anim_sec * self.fps)))
+                with tempfile.TemporaryDirectory() as frame_dir:
+                    for f_idx in range(n_frames):
+                        t_norm = f_idx / max(1, n_frames - 1)
+                        pct = round((1.0 - (1.0 - t_norm) ** 2.0) * 100.0, 2)
+                        page.evaluate(f"document.documentElement.style.setProperty('--hl-pct', '{pct}%');")
+                        page.screenshot(path=os.path.join(frame_dir, f"frame_{f_idx:04d}.png"), clip=clip)
+
+                    last_frame = os.path.join(frame_dir, f"frame_{n_frames - 1:04d}.png")
+                    head_mp4 = output_path + ".live_head.mp4"
+                    tail_mp4 = output_path + ".live_tail.mp4"
+                    rem_dur = max(0.0, duration - (n_frames / float(self.fps)))
+                    vf_fit = (
+                        f"scale={self.width}:{self.height}:force_original_aspect_ratio=decrease,"
+                        f"pad={self.width}:{self.height}:(ow-iw)/2:(oh-ih)/2:color=#0f172a,format=yuv420p"
+                    )
+                    res_h = subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-loglevel", "error",
+                            "-framerate", str(self.fps),
+                            "-i", os.path.join(frame_dir, "frame_%04d.png"),
+                            "-vf", vf_fit,
+                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+                            "-pix_fmt", "yuv420p", "-color_range", "tv",
+                            head_mp4,
+                        ],
+                        capture_output=True,
+                    )
+                    if res_h.returncode == 0 and os.path.exists(head_mp4):
+                        if rem_dur >= 0.35 and animate_image_to_video(
+                            last_frame, tail_mp4, duration=rem_dur, width=self.width, height=self.height,
+                            fps=self.fps, camera=camera, date_badge=date_badge,
+                            callout_text=callout_text, layout_theme=layout_theme, add_film_grain=True,
+                        ):
+                            res_c = subprocess.run(
+                                [
+                                    "ffmpeg", "-y", "-loglevel", "error",
+                                    "-i", head_mp4, "-i", tail_mp4,
+                                    "-filter_complex", f"[0:v][1:v]concat=n=2:v=1:a=0,fps={self.fps},format=yuv420p[v]",
+                                    "-map", "[v]", "-t", f"{duration:.3f}",
+                                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+                                    output_path,
+                                ],
+                                capture_output=True,
+                            )
+                            for tmpf in (head_mp4, tail_mp4):
+                                if os.path.exists(tmpf):
+                                    os.remove(tmpf)
+                            if res_c.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 5000:
+                                browser.close()
+                                return output_path
+                        else:
+                            os.replace(head_mp4, output_path)
+                            browser.close()
+                            return output_path if os.path.exists(output_path) and os.path.getsize(output_path) > 5000 else None
+                    page.screenshot(path=png_tmp, clip=clip)
+                browser.close()
+                if os.path.exists(png_tmp) and os.path.getsize(png_tmp) > 5000:
+                    ok = animate_image_to_video(
+                        png_tmp, output_path, duration=duration, width=self.width, height=self.height,
+                        fps=self.fps, camera=camera, date_badge=date_badge,
+                        callout_text=callout_text, layout_theme=layout_theme, add_film_grain=True,
+                    )
+                    os.remove(png_tmp)
+                    if ok:
+                        return output_path
+        except Exception as e:
+            logger.debug(f"Live Playwright news cutting fallback triggered for {article_url}: {e}")
+        if os.path.exists(png_tmp):
+            os.remove(png_tmp)
+        return None
+
     def _render_via_playwright(
         self,
         output_path: str,
@@ -717,7 +967,80 @@ class InvestigativeCardGenerator:
                 page.set_content(html_doc, wait_until="load")
 
                 # Live animated Playwright motion graphics across card types
-                if card_type in ("news_card", "stat_card", "phone_call_card", "waveform_card", "map_card"):
+                if card_type == "chapter_card":
+                    type_sec = min(1.8, max(0.8, duration * 0.62))
+                    n_frames = max(12, int(round(type_sec * self.fps)))
+                    with tempfile.TemporaryDirectory() as frame_dir:
+                        for f_idx in range(n_frames):
+                            t_norm = f_idx / max(1, n_frames - 1)
+                            blink = "1" if (f_idx % 8) < 5 else "0"
+                            page.evaluate(
+                                """([ratio, curOpacity]) => {
+                                    const el = document.getElementById('tw');
+                                    if (!el) return;
+                                    const full = el.getAttribute('data-full') || '';
+                                    const chars = Array.from(full);
+                                    const take = Math.max(1, Math.round(chars.length * ratio));
+                                    el.textContent = chars.slice(0, take).join('');
+                                    const cur = document.querySelector('.cursor');
+                                    if (cur) cur.style.opacity = ratio >= 0.99 ? '0' : curOpacity;
+                                }""",
+                                [t_norm, blink],
+                            )
+                            page.screenshot(path=os.path.join(frame_dir, f"frame_{f_idx:04d}.png"))
+
+                        last_frame = os.path.join(frame_dir, f"frame_{n_frames - 1:04d}.png")
+                        head_mp4 = output_path + ".tw_head.mp4"
+                        tail_mp4 = output_path + ".tw_tail.mp4"
+                        rem_dur = max(0.0, duration - (n_frames / float(self.fps)))
+                        head_cmd = [
+                            "ffmpeg", "-y", "-loglevel", "error",
+                            "-framerate", str(self.fps),
+                            "-i", os.path.join(frame_dir, "frame_%04d.png"),
+                            "-vf", "vignette=PI/5:mode=backward,format=yuv420p",
+                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+                            "-pix_fmt", "yuv420p", "-color_range", "tv",
+                            head_mp4,
+                        ]
+                        res_h = subprocess.run(head_cmd, capture_output=True)
+                        ok_tw = False
+                        if res_h.returncode == 0 and os.path.exists(head_mp4):
+                            if rem_dur >= 0.25:
+                                res_t = subprocess.run(
+                                    [
+                                        "ffmpeg", "-y", "-loglevel", "error",
+                                        "-loop", "1", "-t", f"{rem_dur:.3f}", "-i", last_frame,
+                                        "-vf", f"vignette=PI/5:mode=backward,fps={self.fps},format=yuv420p",
+                                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+                                        tail_mp4,
+                                    ],
+                                    capture_output=True,
+                                )
+                                if res_t.returncode == 0 and os.path.exists(tail_mp4):
+                                    res_c = subprocess.run(
+                                        [
+                                            "ffmpeg", "-y", "-loglevel", "error",
+                                            "-i", head_mp4, "-i", tail_mp4,
+                                            "-filter_complex", f"[0:v][1:v]concat=n=2:v=1:a=0,fps={self.fps},format=yuv420p[v]",
+                                            "-map", "[v]", "-t", f"{duration:.3f}",
+                                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+                                            output_path,
+                                        ],
+                                        capture_output=True,
+                                    )
+                                    ok_tw = (res_c.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 4000)
+                                for tmpf in (head_mp4, tail_mp4):
+                                    if os.path.exists(tmpf):
+                                        os.remove(tmpf)
+                            else:
+                                os.replace(head_mp4, output_path)
+                                ok_tw = os.path.exists(output_path) and os.path.getsize(output_path) > 4000
+                        if ok_tw:
+                            browser.close()
+                            return output_path
+                        page.screenshot(path=png_tmp)
+                        browser.close()
+                elif card_type in ("news_card", "stat_card", "phone_call_card", "waveform_card", "map_card"):
                     is_loop = card_type in ("phone_call_card", "waveform_card", "map_card")
                     anim_sec = 1.2 if is_loop else min(1.2, max(0.6, duration * 0.4))
                     n_frames = max(12, int(round(anim_sec * self.fps)))
@@ -886,22 +1209,49 @@ class InvestigativeCardGenerator:
         self, output_path: str, card_type: str, headline: str, source: str, date_badge: str, dur: float
     ) -> Optional[str]:
         """Devanagari-safe card rendered with libass + Static NotoSansDevanagari (never drawtext)."""
+        from engine.text.devanagari import split_graphemes
+
         ass_tmp = output_path + ".card.ass"
         lines = wrap_indic_text(headline, max_graphemes=30, max_lines=3)
         body = "\\N".join(lines).replace("{", "").replace("}", "")
-        header = f"{source} • {date_badge}" if date_badge else source
+        is_chapter = card_type == "chapter_card"
+        header = (date_badge or "DOCUMENTARY CHAPTER") if is_chapter else (f"{source} • {date_badge}" if date_badge else source)
         border_col = "&H001C1CB9" if card_type == "news_card" else "&H000B9EF5"
+        bg_hex = "#070b14" if is_chapter else "#1b2a4a"
 
+        events: List[str] = [
+            f"Dialogue: 0,0:00:00.00,{format_ass_timestamp(dur)},CardMeta,,0,0,0,,{header}"
+        ]
+        if is_chapter:
+            clusters = split_graphemes(body.replace("\\N", "\n"))
+            reveal_dur = min(dur * 0.68, max(0.8, len(clusters) * 0.055))
+            if clusters:
+                step_dt = reveal_dur / len(clusters)
+                for idx_c in range(len(clusters)):
+                    t0 = idx_c * step_dt
+                    t1 = dur if idx_c == len(clusters) - 1 else (idx_c + 1) * step_dt
+                    partial = "".join(clusters[:idx_c + 1]).replace("\n", "\\N")
+                    events.append(
+                        f"Dialogue: 1,{format_ass_timestamp(t0)},{format_ass_timestamp(t1)},CardMain,,0,0,0,,{partial}"
+                    )
+        else:
+            events.append(f"Dialogue: 0,0:00:00.00,{format_ass_timestamp(dur)},CardMain,,0,0,0,,{body}")
+
+        style_main = (
+            f"Style: CardMain,Baloo 2,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,3,2,5,120,120,40,1"
+            if is_chapter
+            else f"Style: CardMain,Noto Sans Devanagari Bold,58,&H00FFFFFF,&H00FFFFFF,{border_col},&HE61E293B,-1,0,0,0,100,100,0,0,4,24,0,5,120,120,40,1"
+        )
         ass_content = (
             "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n"
             "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
             "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
             "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-            f"Style: CardMain,Noto Sans Devanagari Bold,58,&H00FFFFFF,&H00FFFFFF,{border_col},&HE61E293B,-1,0,0,0,100,100,0,0,4,24,0,5,120,120,40,1\n"
+            f"{style_main}\n"
             "Style: CardMeta,Noto Sans Devanagari Bold,32,&H000BD7FA,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,8,80,80,140,1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-            f"Dialogue: 0,0:00:00.00,{format_ass_timestamp(dur)},CardMeta,,0,0,0,,{header}\n"
-            f"Dialogue: 0,0:00:00.00,{format_ass_timestamp(dur)},CardMain,,0,0,0,,{body}\n"
+            + "\n".join(events)
+            + "\n"
         )
         with open(ass_tmp, "w", encoding="utf-8-sig") as f:
             f.write(ass_content)
@@ -911,7 +1261,7 @@ class InvestigativeCardGenerator:
         vf = f"ass='{esc_ass}':fontsdir='{fonts_dir}',noise=alls=4:allf=t,format=yuv420p"
         cmd = [
             "ffmpeg", "-y", "-loglevel", "error",
-            "-f", "lavfi", "-i", f"color=c=#1b2a4a:s={self.width}x{self.height}:r={self.fps}:d={dur:.3f}",
+            "-f", "lavfi", "-i", f"color=c={bg_hex}:s={self.width}x{self.height}:r={self.fps}:d={dur:.3f}",
             "-vf", vf,
             "-t", f"{dur:.3f}",
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",

@@ -263,10 +263,10 @@ class UnifiedLLMClient:
         default_chain = [
             "openai",         # Tier 1: Official OpenAI
             "apinex",         # Tier 2: ApiNex Gateway
-            "github_models",  # Tier 3a: Free GitHub Models
-            "groq",           # Tier 3b: Free Groq
-            "cerebras",       # Tier 3c: Free Cerebras
-            "gemini",         # Tier 3d: Free Gemini
+            "gemini",         # Tier 3a: Free Gemini API keys
+            "github_models",  # Tier 3b: Free GitHub Models failover
+            "groq",           # Tier 3c: Free Groq
+            "cerebras",       # Tier 3d: Free Cerebras
             "llama_server",
             "local_gemma3",
         ]
@@ -293,7 +293,7 @@ class UnifiedLLMClient:
         for backend in backends:
             res: Optional[str] = None
             if backend == "openai" and self.openai_keys:
-                models = ("gpt-4o-mini", "gpt-4o") if tier == "fast" else ("gpt-4o-mini", "gpt-4o")
+                models = ("gpt-4o-mini",) if tier == "fast" else ("gpt-4o", "gpt-4o-mini")
                 res = self._call_openai_compatible(
                     provider="openai",
                     base_url=self.openai_base_url,
@@ -307,9 +307,9 @@ class UnifiedLLMClient:
                 )
             elif backend == "apinex" and self.apinex_keys:
                 apx_models = (
-                    ("free/gemini-3.8-flash", "free/deepseek-v4.1-flash", "deepseek-v4-flash", "gpt-4o-mini")
+                    ("gemini-2.5-flash", "gpt-4o-mini", "deepseek-chat")
                     if tier == "fast"
-                    else ("free/claude-sonnet-4.6", "free/gemini-3.8-flash", "deepseek-v4-pro", "gpt-4o-mini")
+                    else ("gpt-4o", "deepseek-chat", "gemini-2.5-flash", "gpt-4o-mini")
                 )
                 res = self._call_openai_compatible(
                     provider="apinex",
@@ -337,9 +337,9 @@ class UnifiedLLMClient:
                 )
             elif backend == "groq" and self.groq_keys:
                 groq_models = (
-                    ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile")
+                    ("llama-3.1-8b-instant", "llama-3.3-70b-versatile")
                     if tier == "fast"
-                    else ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile")
+                    else ("llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-20b")
                 )
                 res = self._call_openai_compatible(
                     provider="groq",

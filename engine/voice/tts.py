@@ -316,12 +316,28 @@ class VoiceEngine:
                     existing[mood] = canonical_wav
 
                 if mood in existing:
-                    if os.path.exists(txt_path) or os.path.exists(os.path.splitext(src)[0] + ".txt") or not os.path.basename(src).startswith("ref_"):
-                        has_user_custom_voice = True
-                    # Distinguish user custom clip vs auto-bootstrapped Parler clip without .txt
-                    if not os.path.basename(src).startswith("ref_") or (
-                        getattr(self.config, "voice_ref_file", None) and os.path.abspath(src) == os.path.abspath(self.config.voice_ref_file)
-                    ) or os.path.exists(os.path.splitext(src)[0] + ".txt"):
+                    txt_matches_default = False
+                    if os.path.exists(txt_path):
+                        try:
+                            with open(txt_path, "r", encoding="utf-8") as f:
+                                txt_matches_default = (
+                                    normalize_devanagari(f.read().strip()) == normalize_devanagari(default_caption)
+                                )
+                        except OSError:
+                            pass
+                    is_explicit_user_ref = bool(
+                        getattr(self.config, "voice_ref_file", None)
+                        and os.path.abspath(src) == os.path.abspath(self.config.voice_ref_file)
+                    )
+                    is_custom_named_src = not os.path.basename(src).startswith("ref_")
+                    has_src_sidecar_txt = (
+                        os.path.abspath(src) != os.path.abspath(canonical_wav)
+                        and os.path.exists(os.path.splitext(src)[0] + ".txt")
+                    )
+                    has_modified_txt = os.path.exists(txt_path) and not txt_matches_default
+
+                    # Distinguish user custom clip vs auto-bootstrapped Parler clip + .txt
+                    if is_custom_named_src or is_explicit_user_ref or has_src_sidecar_txt or has_modified_txt:
                         has_user_custom_voice = True
                         ref_texts[mood] = self._resolve_ref_transcript(src, existing[mood], mood, txt_path)
                     elif os.path.exists(txt_path):
@@ -455,6 +471,7 @@ class VoiceEngine:
                 setattr(self, attr, None)
         self._indicf5_checked = False
         self._qwen_checked = False
+        self._unload_omnivoice()
         self._unload_parler()
 
     @staticmethod
@@ -1027,19 +1044,59 @@ class VoiceEngine:
             mastered_audio = os.path.join(self.voice_dir, f"voice_aligned_{scene.scene_id}.wav")
             clean_voice_paths[scene.scene_id] = mastered_audio
 
+            # Silent chapter_card scenes: clean room-tone silence without invoking TTS or generating captions
+            is_silent_chapter_card = (
+                str(getattr(scene, "visual_type", "") or "").lower() == "chapter_card"
+                or (
+                    not str(getattr(scene, "narration", "") or "").strip()
+                    and not str(getattr(scene, "tagged_narration", "") or "").strip()
+                )
+            )
+            if is_silent_chapter_card:
+                from engine.voice.audio_cutter import generate_room_tone_pcm, _write_stereo_float_frames
+                card_dur = float(getattr(scene, "duration", 2.8) or 2.8)
+                if str(getattr(scene, "visual_type", "") or "").lower() == "chapter_card":
+                    card_dur = max(2.0, min(4.0, card_dur))
+                frame_locked_dur = round(max(1.0, round(card_dur * fps) / fps), 3)
+                if not (os.path.exists(mastered_audio) and os.path.getsize(mastered_audio) > 4000):
+                    frames = [(s, s) for s in generate_room_tone_pcm(frame_locked_dur, sample_rate=STANDARD_OUTPUT_SR)]
+                    _write_stereo_float_frames(mastered_audio, frames, sr=STANDARD_OUTPUT_SR)
+                scene.duration = frame_locked_dur
+                scene.speech_end_sec = 0.0
+                scene.narration = ""
+                scene.subtitle_text = ""
+                scene.speak_words = []
+                scene.display_spans = []
+                scene.word_timings = []
+                scene.voice_asset_path = mastered_audio
+                self._rescale_visual_beats(scene, frame_locked_dur)
+                continue
+
             # Checkpoint resume hit: ALWAYS prefer clean voice_aligned_*.wav (never mixed BGM+SFX!)
             if os.path.exists(mastered_audio) and os.path.getsize(mastered_audio) > 4000:
                 exact_dur = self._probe_duration(mastered_audio, fallback=scene.duration)
+                trailing_gap = float(getattr(scene, "pause_after_sec", 0.0) or 0.0)
+                scene.speech_end_sec = round(
+                    max(0.5, exact_dur - trailing_gap) if exact_dur > trailing_gap + 0.6 else exact_dur,
+                    3,
+                )
                 if lock_audio_first and exact_dur > 0.5:
                     scene.duration = round(max(1.0, round(exact_dur * fps) / fps), 3)
+                self._rescale_visual_beats(scene, scene.duration)
                 if not getattr(scene, "voice_asset_path", None) or not os.path.exists(scene.voice_asset_path):
                     scene.voice_asset_path = mastered_audio
                 continue
 
             if getattr(scene, "voice_asset_path", None) and os.path.exists(scene.voice_asset_path) and os.path.getsize(scene.voice_asset_path) > 4000:
                 exact_dur = self._probe_duration(scene.voice_asset_path, fallback=scene.duration)
+                trailing_gap = float(getattr(scene, "pause_after_sec", 0.0) or 0.0)
+                scene.speech_end_sec = round(
+                    max(0.5, exact_dur - trailing_gap) if exact_dur > trailing_gap + 0.6 else exact_dur,
+                    3,
+                )
                 if lock_audio_first and exact_dur > 0.5:
                     scene.duration = round(max(1.0, round(exact_dur * fps) / fps), 3)
+                self._rescale_visual_beats(scene, scene.duration)
                 continue
 
             tagged = getattr(scene, "tagged_narration", "") or getattr(scene, "tts_text", "") or scene.narration
@@ -1097,7 +1154,7 @@ class VoiceEngine:
                     elif provider == "elevenlabs" and getattr(self.config, "elevenlabs_api_key", None):
                         if self._generate_elevenlabs_speech(seg_text, seg_wav):
                             return True
-                    elif provider == "omnivoice" and (has_gpu or not has_gpu):
+                    elif provider == "omnivoice":
                         if self._synthesize_omnivoice_clip(seg_text, r_path, seg_wav, seed=2026):
                             return True
                     elif provider == "indicf5" and has_gpu and self._ref_bank:
@@ -1183,6 +1240,12 @@ class VoiceEngine:
         # Pass 2: CTC Forced Alignment (MMS-300M) or real Edge-TTS WordBoundary sync -> Speak-to-Show Mapping
         use_ctc = self._aligner.is_ctc_available()
         for scene in manifest.scenes:
+            if (
+                str(getattr(scene, "visual_type", "") or "").lower() == "chapter_card"
+                or not (scene.speak_words or str(getattr(scene, "narration", "") or "").strip())
+            ):
+                scene.word_timings = []
+                continue
             # Always align against clean isolated voice track, never BGM+SFX mixed track
             clean_wav = clean_voice_paths.get(scene.scene_id)
             align_audio = clean_wav if (clean_wav and os.path.exists(clean_wav)) else scene.voice_asset_path

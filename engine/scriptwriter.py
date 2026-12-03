@@ -59,6 +59,7 @@ class ScriptChapter:
     is_archive_quote: bool = False
     news_headline: str = ""
     news_source: str = ""
+    news_url: str = ""
     quote_speaker: str = ""
     quote_handle: str = ""
     highlight_phrase: str = ""
@@ -453,7 +454,7 @@ class ScriptWriter:
 
         valid_types = (
             "real_photo", "tweet_card", "news_card", "logo_card", "counter_card",
-            "quote_card", "map_card", "stat_card", "ai_image", "hero_ltx_i2v",
+            "quote_card", "map_card", "stat_card", "ai_image", "hero_ltx_i2v", "chapter_card",
         )
         v_type = (plan_item.get("visual_type") if plan_item else None) or scene_type
         if is_hero_hook and not plan_item:
@@ -461,12 +462,39 @@ class ScriptWriter:
         elif v_type not in valid_types:
             v_type = "real_photo"
 
+        if v_type == "chapter_card":
+            chap_title = (plan_item.get("headline") if plan_item else "") or title or f"भाग {idx + 1}"
+            return ScriptChapter(
+                chapter_index=idx + 1,
+                title=normalize_devanagari(chap_title),
+                narration="",
+                tagged_narration="",
+                tts_text="",
+                speak_words=[],
+                display_spans=[],
+                target_seconds=round(max(2.5, min(3.0, float(target_seconds or 2.8))), 3),
+                mood="focused",
+                visual_intent=f"Chapter break: {chap_title}",
+                layout="title_card",
+                camera="static_focus",
+                on_screen_date=on_screen_date,
+                visual_prompt_2d=self._build_visual_prompt(subject, chap_title, on_screen_date),
+                visual_type="chapter_card",
+                news_headline=normalize_devanagari(chap_title),
+                news_source="Chapter Break",
+            )
+
         news_headline = (plan_item.get("headline") if plan_item else "") or ""
         news_source = (plan_item.get("source") if plan_item else "") or ""
-        if v_type == "news_card" and not news_headline and news_items:
+        news_url = (plan_item.get("news_url") if plan_item else "") or ""
+        if v_type == "news_card" and news_items:
             ni = news_items[idx % len(news_items)]
-            news_headline = ni.get("headline", "")
-            news_source = ni.get("source", "News Desk")
+            if not news_headline:
+                news_headline = ni.get("headline", "")
+            if not news_source:
+                news_source = ni.get("source", "News Desk")
+            if not news_url:
+                news_url = ni.get("url", "")
 
         quote_speaker = (plan_item.get("quote_speaker") if plan_item else "") or ""
         quote_handle = (plan_item.get("quote_handle") if plan_item else "") or ""
@@ -505,6 +533,7 @@ class ScriptWriter:
             is_archive_quote=is_archive_quote,
             news_headline=news_headline,
             news_source=news_source,
+            news_url=news_url,
             quote_speaker=quote_speaker,
             quote_handle=quote_handle,
             highlight_phrase=highlight_phrase,

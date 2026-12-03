@@ -51,6 +51,8 @@ class PIBIndiaProvider(VisualAssetProvider):
         used_urls: Optional[Set[str]] = None,
         camera: str = "push_in",
         date_badge: str = "",
+        callout_text: str = "",
+        layout_theme: str = "dark_navy",
     ) -> Optional[str]:
         if used_urls is None:
             used_urls = set()
@@ -97,6 +99,8 @@ class PIBIndiaProvider(VisualAssetProvider):
                             fps=self.fps,
                             camera=camera,
                             date_badge=date_badge,
+                            callout_text=callout_text,
+                            layout_theme=layout_theme,
                         )
                         if os.path.exists(tmp_img):
                             os.remove(tmp_img)

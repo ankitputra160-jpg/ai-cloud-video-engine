@@ -27,6 +27,7 @@ def resolve_sfx_clip(tag: str) -> Optional[str]:
     sfx_dir = get_sfx_dir()
     low = (tag or "").lower()
     mapping = [
+        (("typewriter", "typing", "chapter_card", "keys"), "typewriter.wav"),
         (("news", "paper", "rustle"), "paper_rustle.wav"),
         (("marker", "highlight", "stroke"), "marker_stroke.wav"),
         (("pop", "stat", "map", "click_tool", "precision"), "subtle_pop.wav"),
@@ -55,10 +56,18 @@ class SoundEffectsEngine:
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
         dur = max(1.0, float(duration))
 
+        low_tag = (tag or "").lower()
+        first_beat_vtype = str(visual_beats[0].get("visual_type", "")).lower() if visual_beats else ""
+        is_typewriter = ("typewriter" in low_tag or "typing" in low_tag or first_beat_vtype == "chapter_card")
+        if is_typewriter:
+            tw_wav = os.path.join(get_sfx_dir(), "typewriter.wav")
+            if os.path.exists(tw_wav) and SoundEffectsEngine._assemble_foley_events([(0.05, tw_wav, 0.85)], dur, output_path):
+                return output_path
+            return SoundEffectsEngine._generate_typewriter_sfx(dur, output_path)
+
         # Place bundled Foley clips at beat transition timestamps when available
         events: List[tuple] = []
         primary_clip = resolve_sfx_clip(tag)
-        first_beat_vtype = str(visual_beats[0].get("visual_type", "")) if visual_beats else ""
         if primary_clip:
             events.append((0.02, primary_clip, 0.85))
             if "paper_rustle" in primary_clip or "news_card" in first_beat_vtype:
@@ -145,6 +154,40 @@ class SoundEffectsEngine:
             p = p * 0.96 + w * 0.04
             env = math.sin(math.pi * i / min(num_samples, int(SAMPLE_RATE * 1.2))) ** 1.5
             samples[i] = p * 0.25 * env
+
+        with wave.open(output_path, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(SAMPLE_RATE)
+            raw_bytes = bytearray()
+            for s in samples:
+                val = int(max(-32767, min(32767, s * 32767)))
+                packed = struct.pack("<h", val)
+                raw_bytes.extend(packed)
+                raw_bytes.extend(packed)
+            w.writeframes(raw_bytes)
+        return output_path
+
+    @staticmethod
+    def _generate_typewriter_sfx(dur: float, output_path: str) -> str:
+        """Synthesize crisp mechanical typewriter keystroke bursts for silent chapter cards."""
+        total_frames = max(SAMPLE_RATE, int(round(dur * SAMPLE_RATE)))
+        samples = [0.0] * total_frames
+        active_window = min(dur - 0.25, 1.8)
+        n_clicks = max(6, int(active_window / 0.11))
+        rng = random.Random(2026)
+
+        for k in range(n_clicks):
+            click_t = 0.08 + k * (active_window / max(1, n_clicks)) + rng.uniform(-0.015, 0.015)
+            idx0 = max(0, int(click_t * SAMPLE_RATE))
+            click_len = int(0.022 * SAMPLE_RATE)
+            freq = 2400.0 + rng.uniform(-350.0, 500.0)
+            for j in range(click_len):
+                if idx0 + j >= total_frames:
+                    break
+                env = math.exp(-j / (0.004 * SAMPLE_RATE))
+                sig = (math.sin(2.0 * math.pi * freq * (j / SAMPLE_RATE)) * 0.55 + rng.uniform(-0.45, 0.45)) * env * 0.32
+                samples[idx0 + j] += sig
 
         with wave.open(output_path, "wb") as w:
             w.setnchannels(2)
